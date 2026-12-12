@@ -78,24 +78,16 @@ describe('Weather', () => {
     ).toBe(true)
   })
 
-  it('shows a loading message while the forecast is being fetched', async () => {
+  it('shows forecast days before history and air quality, and keeps the selected date', async () => {
     const user = userEvent.setup()
-    let release: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      release = resolve
-    })
+    let releaseHistory!: (response: Response) => void
+    const history = new Promise<Response>((resolve) => { releaseHistory = resolve })
+    let releaseAirQuality!: (response: Response) => void
+    const airQuality = new Promise<Response>((resolve) => { releaseAirQuality = resolve })
     mockFetch([
-      {
-        match: 'zippopotam.us',
-        handler: () => jsonResponse(zippopotamResponse()),
-      },
-      {
-        match: 'archive-api.open-meteo.com',
-        handler: async () => {
-          await gate
-          return jsonResponse(buildOpenMeteoResponse(2, 0))
-        },
-      },
+      { match: 'zippopotam.us', handler: () => jsonResponse(zippopotamResponse()) },
+      { match: 'archive-api.open-meteo.com', handler: () => history },
+      { match: 'air-quality-api.open-meteo.com', handler: () => airQuality },
       {
         match: 'api.open-meteo.com/v1/forecast',
         handler: () => jsonResponse(buildOpenMeteoResponse(2, 2)),
@@ -105,15 +97,50 @@ describe('Weather', () => {
 
     await user.type(screen.getByLabelText('Zip Code'), '98101')
     await user.click(screen.getByRole('button', { name: 'Search' }))
-    expect(
-      await screen.findByText('Finding your forecast...')
-    ).toBeInTheDocument()
 
-    release()
     expect(await screen.findByText('Daily forecast')).toBeInTheDocument()
-    expect(
-      screen.queryByText('Finding your forecast...')
-    ).not.toBeInTheDocument()
+    expect(screen.getByText('Loading more weather data…')).toBeInTheDocument()
+    expect(screen.queryByText('Finding your forecast...')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /March 10, no forecast/ })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: /March 12/ }))
+
+    await act(async () => { releaseHistory(jsonResponse(buildOpenMeteoResponse(2, 0))) })
+    expect(screen.getByRole('button', { name: /March 10/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /March 12/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('Loading more weather data…')).toBeInTheDocument()
+
+    await act(async () => {
+      releaseAirQuality(jsonResponse({
+        hourly: { time: ['2026-03-12T01:00'], us_aqi: [42] },
+      }))
+    })
+    expect(screen.queryByText('Loading more weather data…')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /March 12/ })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('keeps the first available days visible when another source fails later', async () => {
+    const user = userEvent.setup()
+    let releaseForecast!: (response: Response) => void
+    const forecast = new Promise<Response>((resolve) => { releaseForecast = resolve })
+    mockFetch([
+      { match: 'zippopotam.us', handler: () => jsonResponse(zippopotamResponse()) },
+      {
+        match: 'archive-api.open-meteo.com',
+        handler: () => jsonResponse(buildOpenMeteoResponse(2, 0)),
+      },
+      { match: 'api.open-meteo.com/v1/forecast', handler: () => forecast },
+    ])
+    renderWeather()
+
+    await user.type(screen.getByLabelText('Zip Code'), '98101')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    expect(await screen.findByRole('button', { name: /March 10, high/ })).toBeEnabled()
+    expect(screen.getByText('Loading more weather data…')).toBeInTheDocument()
+
+    await act(async () => { releaseForecast(new Response('', { status: 503 })) })
+    expect(screen.getByRole('button', { name: /March 10, high/ })).toBeEnabled()
+    expect(screen.getByRole('status')).toHaveTextContent('Showing the available forecast')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('shows an error for an invalid zip code', async () => {
@@ -214,16 +241,21 @@ describe('Weather', () => {
 
     it.each([
       ['an empty body', {}],
-      [
-        'a body with only hourly data',
-        { hourly: buildOpenMeteoResponse().hourly },
-      ],
       ['daily set to null', { daily: null, hourly: null }],
       ['daily that is not an object', { daily: 'oops', hourly: {} }],
       ['empty daily arrays', { daily: { time: [] }, hourly: {} }],
     ])('shows an incomplete-data message for %s', async (_, payload) => {
       await searchWith(() => payload)
       await expectIncompleteMessage()
+    })
+
+    it('lets users open the hourly outlook when no daily summaries are available', async () => {
+      const user = await searchWith(() => ({ hourly: buildOpenMeteoResponse(2, 0).hourly }))
+      expect(await screen.findByText('Daily forecast')).toBeInTheDocument()
+      expect(screen.getByRole('status')).toHaveTextContent(PARTIAL)
+      await user.click(screen.getByRole('button', { name: /March 10/ }))
+      expect(screen.getByText('Hourly Weather')).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
 
     it.each([

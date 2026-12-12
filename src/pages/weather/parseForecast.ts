@@ -194,16 +194,34 @@ const parseHourly = (hourly: unknown): HourlyForecast => {
   }
 }
 
-// Validates the merged Open-Meteo payload record by record; throws IncompleteForecastError only when no usable day remains.
+// Validates the merged payload; hourly data alone can still make a day selectable.
 export const parseForecast = (data: unknown): ParsedForecast => {
   const source = isRecord(data) ? data : {}
   const { forecasts, omitted } = parseDaily(source.daily)
+  const hourly = parseHourly(source.hourly)
   if (forecasts.length === 0) {
-    throw new IncompleteForecastError()
+    const dates = [...new Set(hourly.time.map((time) => time.slice(0, 10)))]
+    if (dates.length === 0) throw new IncompleteForecastError()
+    // Let users open the chart without passing hourly samples off as daily summaries.
+    return {
+      dailyForecasts: dates.map((time, index) => ({
+        index,
+        time,
+        temperature_2m_max: null,
+        temperature_2m_min: null,
+        weathercode: null,
+        precipitation_probability_max: null,
+        windspeed_10m_max: null,
+        sunrise: null,
+        sunset: null,
+      })),
+      hourly,
+      omittedRecords: omitted,
+    }
   }
   return {
     dailyForecasts: forecasts,
-    hourly: parseHourly(source.hourly),
+    hourly,
     omittedRecords: omitted,
   }
 }
