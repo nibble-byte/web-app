@@ -95,7 +95,11 @@ const fetchSource = async (
   source: WeatherSource,
   url: string
 ): Promise<unknown> => {
-  const response = await fetch(url)
+  const signal = AbortSignal.timeout(12_000)
+  const response = await fetch(url, { signal }).catch((error: unknown) => {
+    if (signal.aborted) throw new Error(`The ${source} weather request timed out.`)
+    throw error
+  })
   if (!response.ok) {
     throw new Error(
       `Error fetching ${source} weather data: ${response.status} ${response.statusText}`
@@ -104,6 +108,7 @@ const fetchSource = async (
   try {
     return await response.json()
   } catch {
+    if (signal.aborted) throw new Error(`The ${source} weather request timed out.`)
     throw new Error(`Received invalid ${source} weather data.`)
   }
 }
@@ -215,15 +220,11 @@ const describeIssues = (
   return issues
 }
 
-// Fetches only the archive for an explicit date range (YYYY-MM-DD, location-local), used to extend the timeline into the past.
-// Air quality comes from a separate endpoint and is optional: any failure just leaves the AQI column empty.
-const withAirQuality = async (
-  hourly: WeatherTable,
+// Air quality comes from a separate endpoint and is optional.
+const getAirQuality = async (
   latitude: number,
   longitude: number
-): Promise<WeatherTable> => {
-  const times = hourly.time
-  if (!Array.isArray(times) || times.length === 0) return hourly
+): Promise<Map<unknown, unknown> | undefined> => {
   try {
     const payload = await fetchSource(
       'forecast',
@@ -238,16 +239,15 @@ const withAirQuality = async (
         })
     )
     const table = readTable(payload, 'hourly')
-    const airTimes = table?.time
-    const values = table?.us_aqi
-    if (!Array.isArray(airTimes) || !Array.isArray(values)) return hourly
-    const byTime = new Map(airTimes.map((time, i) => [time, values[i]]))
-    return { ...hourly, us_aqi: times.map((time) => byTime.get(time) ?? null) }
+    if (table?.us_aqi) {
+      return new Map(table.time.map((time, i) => [time, table.us_aqi[i]]))
+    }
   } catch {
-    return hourly
+    // Keep the forecast even if air quality is unavailable.
   }
 }
 
+// Fetches only the archive for an explicit date range (YYYY-MM-DD, location-local).
 export const getOpenMeteoHistory = async ({
   latitude,
   longitude,
@@ -277,10 +277,10 @@ export const getOpenMeteoHistory = async ({
   }
 }
 
-const getOpenMeteoWeather = async ({
-  latitude,
-  longitude,
-}: LocationKey): Promise<MergedWeather> => {
+const getOpenMeteoWeather = async (
+  { latitude, longitude }: LocationKey,
+  onUpdate?: (weather: MergedWeather) => void
+): Promise<MergedWeather> => {
   // Helper: formats a Date object to 'YYYY-MM-DD'.
   const formatDate = (date: Date) => date.toISOString().split('T')[0]
 
@@ -322,65 +322,76 @@ const getOpenMeteoWeather = async ({
       end_date: formatDate(futureEndDate),
     })
 
-  const [historicalResult, forecastResult] = await Promise.allSettled([
-    fetchSource('historical', historicalUrl),
-    fetchSource('forecast', forecastUrl),
-  ])
+  const sources = ['historical', 'forecast'] as const
+  const payloads: Partial<Record<WeatherSource, unknown>> = {}
+  const issues: Partial<Record<WeatherSource, WeatherIssue[]>> = {}
+  let airQuality: Map<unknown, unknown> | undefined
 
-  const issues: WeatherIssue[] = []
-  const payloads: Record<WeatherSource, unknown> = {
-    historical: undefined,
-    forecast: undefined,
-  }
-  const results = {
-    historical: historicalResult,
-    forecast: forecastResult,
-  } as const
-  for (const source of ['historical', 'forecast'] as const) {
-    const result = results[source]
-    if (result.status === 'rejected') {
-      const reason: unknown = result.reason
-      issues.push({
-        source,
-        kind: 'request-failed',
-        message:
-          reason instanceof Error
-            ? reason.message
-            : `Error fetching ${source} weather data.`,
-      })
-    } else {
-      payloads[source] = result.value
-      issues.push(...describeIssues(source, result.value))
+  const snapshot = (): MergedWeather | undefined => {
+    const historical = payloads.historical
+    const forecast = payloads.forecast
+    const historicalDaily = readTable(historical, 'daily')
+    const forecastDaily = readTable(forecast, 'daily')
+    const historicalHourly = readTable(historical, 'hourly')
+    const forecastHourly = readTable(forecast, 'hourly')
+    if (!historicalDaily && !forecastDaily && !historicalHourly && !forecastHourly) {
+      return
+    }
+
+    const locationDate = locationToday(forecast ?? historical)
+    const hourly = mergeTables(historicalHourly, forecastHourly, locationDate)
+    const aqi = airQuality
+    if (aqi) hourly.us_aqi = hourly.time.map((time) => aqi.get(time) ?? null)
+    return {
+      daily: mergeTables(historicalDaily, forecastDaily, locationDate),
+      hourly,
+      issues: sources.flatMap((source) => issues[source] ?? []),
     }
   }
 
-  const tables = (section: 'daily' | 'hourly') => ({
-    historical: readTable(payloads.historical, section),
-    forecast: readTable(payloads.forecast, section),
-  })
-  const daily = tables('daily')
-  const hourly = tables('hourly')
-  const hasUsableData = [daily, hourly].some(
-    (pair) => pair.historical || pair.forecast
-  )
+  const publish = () => {
+    if (!onUpdate) return
+    const weather = snapshot()
+    if (weather) onUpdate(weather)
+  }
 
-  if (!hasUsableData) {
-    const failures = issues.filter((issue) => issue.kind === 'request-failed')
+  const loadSource = async (source: WeatherSource, url: string) => {
+    try {
+      payloads[source] = await fetchSource(source, url)
+      issues[source] = describeIssues(source, payloads[source])
+    } catch (reason: unknown) {
+      issues[source] = [{
+        source,
+        kind: 'request-failed',
+        message: reason instanceof Error
+          ? reason.message
+          : `Error fetching ${source} weather data.`,
+      }]
+    }
+    publish()
+  }
+
+  const weatherReady = Promise.all([
+    loadSource('historical', historicalUrl),
+    loadSource('forecast', forecastUrl),
+  ])
+  const airQualityReady = getAirQuality(latitude, longitude).then((table) => {
+    if (!table) return
+    airQuality = table
+    publish()
+  })
+
+  await weatherReady
+  const weather = snapshot()
+  if (!weather) {
+    const failures = sources.flatMap((source) =>
+      (issues[source] ?? []).filter((issue) => issue.kind === 'request-failed')
+    )
     if (failures.length > 0) throw new WeatherRequestError(failures)
     throw new IncompleteForecastError()
   }
-
-  const locationDate = locationToday(payloads.forecast ?? payloads.historical)
-  const mergedHourly = mergeTables(
-    hourly.historical,
-    hourly.forecast,
-    locationDate
-  )
-  return {
-    daily: mergeTables(daily.historical, daily.forecast, locationDate),
-    hourly: await withAirQuality(mergedHourly, latitude, longitude),
-    issues,
-  }
+  await airQualityReady
+  return airQuality ? snapshot()! : weather
 }
 
 export default getOpenMeteoWeather

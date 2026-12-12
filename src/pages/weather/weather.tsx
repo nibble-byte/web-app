@@ -1,12 +1,12 @@
 // Weather.tsx
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Box, Typography, Button, useTheme, TextField } from '@mui/material';
 import WeatherCard from './weatherCard';
 import getOpenMeteoWeather, { getOpenMeteoHistory } from './getOpenMeteoWeather';
 import moment from 'moment';
 import Calendar from './calendar';
 import styles from './weather.module.css';
-import { ParsedForecast, mergeForecasts, parseForecast } from './parseForecast';
+import { IncompleteForecastError, ParsedForecast, mergeForecasts, parseForecast } from './parseForecast';
 
 interface Coordinates {
   latitude: number;
@@ -38,7 +38,8 @@ const handleLocation = (): Promise<Coordinates> => {
         },
         (error) => {
           reject(error);
-        }
+        },
+        { timeout: 12_000 }
       );
     } else {
       reject(new Error('Geolocation is not supported by this browser.'));
@@ -55,7 +56,8 @@ const MAX_HISTORY_DAYS = 365;
 const getCoordinatesFromZip = async (zip: string): Promise<Coordinates> => {
   // You can use your own API key or a different geocoding service if you prefer
   const response = await fetch(
-    `https://api.zippopotam.us/us/${zip}`
+    `https://api.zippopotam.us/us/${zip}`,
+    { signal: AbortSignal.timeout(12_000) }
   );
   if (!response.ok) {
     throw new Error('Invalid zip code or failed to fetch location.');
@@ -72,11 +74,15 @@ const getCoordinatesFromZip = async (zip: string): Promise<Coordinates> => {
 
 const Weather: React.FC = () => {
   const theme = useTheme();
-  const [weatherData, setWeatherData] = useState<ParsedForecast | null>(null);
+  const [initialForecast, setInitialForecast] = useState<ParsedForecast | null>(null);
+  const [earlierForecast, setEarlierForecast] = useState<ParsedForecast | null>(null);
+  const weatherData = useMemo(() =>
+    initialForecast && earlierForecast ? mergeForecasts(initialForecast, earlierForecast) : initialForecast,
+  [initialForecast, earlierForecast]);
   const [loading, setLoading] = useState(false);
   const [userLocation, setUserLocation] = useState<Coordinates | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selectedForecastIndex, setSelectedForecastIndex] = useState<number | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [zipCode, setZipCode] = useState<string>('');
   const [partialNotice, setPartialNotice] = useState(false);
   const loadingEarlier = useRef(false);
@@ -90,19 +96,30 @@ const Weather: React.FC = () => {
     setLoading(true);
     setError(null);
     setPartialNotice(false);
-    setWeatherData(null);
+    setInitialForecast(null);
+    setEarlierForecast(null);
     setCanLoadEarlier(true);
     loadingEarlier.current = false;
-    setSelectedForecastIndex(null);
+    setSelectedDate(null);
     return latestRequest.current;
   };
 
   const loadForecast = async (location: Coordinates, requestId: number) => {
-    const weather = await getOpenMeteoWeather(location);
-    const forecast = parseForecast(weather);
-    if (requestId !== latestRequest.current) return;
-    setWeatherData(forecast);
-    setPartialNotice(weather.issues.length > 0 || forecast.omittedRecords > 0);
+    let available: ParsedForecast | undefined;
+    const apply = (weather: Awaited<ReturnType<typeof getOpenMeteoWeather>>) => {
+      if (requestId !== latestRequest.current) return;
+      try {
+        const forecast = parseForecast(weather);
+        available = available ? mergeForecasts(forecast, available) : forecast;
+        setInitialForecast(available);
+        setPartialNotice(weather.issues.length > 0 || forecast.omittedRecords > 0);
+      } catch (err) {
+        if (!(err instanceof IncompleteForecastError)) throw err;
+        if (available) setPartialNotice(true);
+      }
+    };
+    await getOpenMeteoWeather(location, apply);
+    if (requestId === latestRequest.current && !available) throw new IncompleteForecastError();
   };
 
   const runRequest = async (resolveLocation: () => Promise<Coordinates>) => {
@@ -122,7 +139,7 @@ const Weather: React.FC = () => {
   // Loads another page of earlier days for the day strip and keeps the selected day selected.
   const loadEarlierDays = async () => {
     const first = weatherData?.dailyForecasts[0]?.time;
-    if (!first || !userLocation || loadingEarlier.current || !canLoadEarlier) return;
+    if (!weatherData || !first || !userLocation || loadingEarlier.current || !canLoadEarlier) return;
     const limit = moment().subtract(MAX_HISTORY_DAYS, 'days').format('YYYY-MM-DD');
     if (first <= limit) {
       setCanLoadEarlier(false);
@@ -137,17 +154,15 @@ const Weather: React.FC = () => {
         endDate: moment(first).subtract(1, 'days').format('YYYY-MM-DD'),
       });
       if (requestId !== latestRequest.current) return;
-      const merged = mergeForecasts(weatherData!, parseForecast(history));
-      const added = merged.dailyForecasts.length - weatherData!.dailyForecasts.length;
-      setWeatherData(merged);
-      // Earlier days are inserted before every existing day, so the selection shifts by the number added.
-      setSelectedForecastIndex((index) => (index === null ? index : index + added));
+      const parsed = parseForecast(history);
+      const added = mergeForecasts(weatherData, parsed).dailyForecasts.length - weatherData.dailyForecasts.length;
+      setEarlierForecast((previous) => previous ? mergeForecasts(previous, parsed) : parsed);
       if (added === 0) setCanLoadEarlier(false);
     } catch {
       // No earlier data (or the request failed): stop asking rather than retrying on every scroll event.
       if (requestId === latestRequest.current) setCanLoadEarlier(false);
     } finally {
-      loadingEarlier.current = false;
+      if (requestId === latestRequest.current) loadingEarlier.current = false;
     }
   };
 
@@ -167,14 +182,12 @@ const Weather: React.FC = () => {
         endDate: monthEnd < dayBeforeFirst ? monthEnd : dayBeforeFirst,
       });
       if (requestId !== latestRequest.current) return;
-      const merged = mergeForecasts(weatherData!, parseForecast(history));
-      const added = merged.dailyForecasts.length - weatherData!.dailyForecasts.length;
-      setWeatherData(merged);
-      setSelectedForecastIndex((index) => (index === null ? index : index + added));
+      const parsed = parseForecast(history);
+      setEarlierForecast((previous) => previous ? mergeForecasts(previous, parsed) : parsed);
     } catch {
       // The month stays empty; its days remain available to retry.
     } finally {
-      loadingEarlier.current = false;
+      if (requestId === latestRequest.current) loadingEarlier.current = false;
     }
   };
 
@@ -187,8 +200,11 @@ const Weather: React.FC = () => {
   };
 
   const dailyForecasts = weatherData?.dailyForecasts ?? [];
-  const selectedForecast =
-    selectedForecastIndex === null ? undefined : dailyForecasts[selectedForecastIndex];
+  const selectedForecast = dailyForecasts.find((day) => day.time === selectedDate);
+  const selectedForecastIndex = selectedForecast?.index ?? null;
+  const setSelectedForecastIndex = (index: number | null) =>
+    setSelectedDate(index === null ? null : dailyForecasts[index]?.time ?? null);
+  const waitingForForecast = loading && dailyForecasts.length === 0;
 
   return (
     <Box className={`${styles.weatherPage} ${theme.palette.mode === 'dark' ? styles.dark : ''}`}>
@@ -213,7 +229,7 @@ const Weather: React.FC = () => {
           type="submit"
           variant="contained"
           className={styles.searchButton}
-          disabled={loading || zipCode.length === 0}
+          disabled={waitingForForecast || zipCode.length === 0}
         >
           Search
         </Button>
@@ -221,16 +237,20 @@ const Weather: React.FC = () => {
           variant="contained"
           onClick={fetchWeatherData}
           className={styles.locationButton}
-          disabled={loading}
+          disabled={waitingForForecast}
         >
           Use my location
         </Button>
           </form>
         </Box>
       </Box>
-      {loading && <Typography className={styles.status} aria-live="polite">Finding your forecast...</Typography>}
+      {loading && (
+        <Typography className={styles.status} aria-live="polite">
+          {waitingForForecast ? 'Finding your forecast...' : 'Loading more weather data…'}
+        </Typography>
+      )}
       {error && <Typography className={`${styles.status} ${styles.error}`} role="alert">{error}</Typography>}
-      {partialNotice && dailyForecasts.length > 0 && (
+      {!loading && partialNotice && dailyForecasts.length > 0 && (
         <Typography className={styles.status} role="status">
           Some weather information is unavailable. Showing the available forecast.
         </Typography>
