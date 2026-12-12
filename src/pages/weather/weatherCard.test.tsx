@@ -1,6 +1,6 @@
-import { fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import WeatherCard, { interpolateAt } from './weatherCard'
+import WeatherCard, { interpolateAt, SCROLL_SETTLE_MS } from './weatherCard'
 import {
   DailyForecast,
   EXTRA_HOURLY_FIELDS,
@@ -311,12 +311,15 @@ describe('WeatherCard', () => {
         return region
       }
 
-      it('selects the previous day when scrolled back into it', () => {
+      it('selects the previous day only after scrolling settles', () => {
+        vi.useFakeTimers()
         const onSelectDate = vi.fn()
         const region = renderScrollable(onSelectDate)
         region.scrollLeft = 0
         fireEvent.scroll(region)
-        expect(onSelectDate).toHaveBeenCalledWith('2026-03-09')
+        expect(onSelectDate).not.toHaveBeenCalled()
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
+        expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
       })
 
       it('scrolls forward in time on wheel up and back on wheel down', () => {
@@ -335,12 +338,56 @@ describe('WeatherCard', () => {
         expect(region.scrollLeft).toBe(500)
       })
 
-      it('does not change the day while the center stays within it', () => {
+      it('restarts the debounce, then snaps a nearby hour under the unchanged cursor', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 20))
         const onSelectDate = vi.fn()
         const region = renderScrollable(onSelectDate)
-        region.scrollLeft = 44 * 36
+        const stage = region.parentElement!
+        const cursor = region.nextElementSibling
+        expect(screen.getByText('NOW')).toBeInTheDocument()
+
+        region.scrollLeft = 0
         fireEvent.scroll(region)
+        expect(stage).toHaveAttribute('data-now-pinned', 'true')
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
+
+        region.scrollLeft = 36 * 44 + 4
+        fireEvent.scroll(region)
+        expect(stage).toHaveAttribute('data-now-pinned', 'true')
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
+        expect(screen.getByText('NOW')).toBeInTheDocument()
+        expect(region.scrollLeft).toBe(36 * 44 + 4)
         expect(onSelectDate).not.toHaveBeenCalled()
+
+        act(() => vi.advanceTimersByTime(1))
+        expect(region.scrollLeft).toBe(36 * 44)
+        expect(screen.getByText('Tue 12:00 PM')).toBeInTheDocument()
+        expect(region.nextElementSibling).toBe(cursor)
+        fireEvent.scroll(region) // The snap itself must not schedule another selection.
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
+        expect(onSelectDate).not.toHaveBeenCalled()
+      })
+
+      it('keeps the marker on the left when now is off either edge and preserves non-nearby times', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 20))
+        const region = renderScrollable(vi.fn())
+        const stage = region.parentElement!
+        const scrollTo = (x: number) => {
+          region.scrollLeft = x
+          fireEvent.scroll(region)
+        }
+
+        scrollTo(0)
+        expect(stage).toHaveAttribute('data-now-pinned', 'true')
+        scrollTo(24 * 44)
+        expect(stage).toHaveAttribute('data-now-pinned', 'false')
+        scrollTo(36 * 44 + 22)
+        expect(stage).toHaveAttribute('data-now-pinned', 'true')
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
+        expect(region.scrollLeft).toBe(36 * 44 + 22)
+        expect(screen.getByText('Tue 12:30 PM')).toBeInTheDocument()
       })
     })
   })
