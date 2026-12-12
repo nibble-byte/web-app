@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useState, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { Box, Button, Checkbox, FormControlLabel, Menu, MenuItem, Typography } from '@mui/material';
 import moment from 'moment';
 import styles from './weatherCard.module.css';
@@ -27,6 +27,19 @@ interface WeatherCardProps {
 }
 
 const HOUR_WIDTH = 44;
+const HOUR_MS = 3_600_000;
+export const SCROLL_SETTLE_MS = 180;
+const SNAP_WINDOW_MS = 10 * 60_000;
+const MARKER_EDGE_INSET = 2;
+
+const snapToNearbyHour = (points: { ts: number }[], at: number) => {
+    const after = points.findIndex(({ ts }) => ts >= at);
+    if (after < 0) return at;
+    const next = points[after].ts;
+    const before = points[after - 1]?.ts ?? next;
+    const closest = at - before <= next - at ? before : next;
+    return Math.abs(closest - at) <= SNAP_WINDOW_MS ? closest : at;
+};
 type MeasureKey =
     | 'temp' | 'rain' | 'precip' | 'wind'
     | 'humidity' | 'dewpoint' | 'snow' | 'windDir' | 'gusts' | 'cloud' | 'pressure' | 'radiation' | 'visibility' | 'aqi';
@@ -124,6 +137,11 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     onSelectDate,
 }) => {
     const scrollRef = useRef<HTMLDivElement>(null);
+    const stageRef = useRef<HTMLDivElement>(null);
+    const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const expectedScrollLeft = useRef<number | null>(null);
+    const settledTime = useRef<number | null>(null);
+    const lastLayoutDate = useRef<string | null>(null);
     // Date last chosen by scrolling the chart; the chart must not re-center on it.
     const scrollSelectedDate = useRef<string | null>(null);
     const theme = useTheme();
@@ -136,7 +154,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const isTodaySelected = selectedDate === today;
 
     // Every loaded hourly point, so the chart can scroll across days.
-    const allHourly: HourlyPoint[] = hourlyData.time.map((hourTime, index) => ({
+    const allHourly: HourlyPoint[] = useMemo(() => hourlyData.time.map((hourTime, index) => ({
         timestamp: hourTime,
         ts: moment(hourTime).valueOf(),
         time: moment(hourTime).format('h:mm A'),
@@ -150,13 +168,9 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                 return [measure.field, typeof reading === 'number' ? reading * (measure.scale ?? 1) : null];
             })
         ),
-    }));
-    const hourlyForSelected = allHourly.filter((point) => point.timestamp.slice(0, 10) === selectedDate);
-    // Add extra width so you can scroll until the last data point reaches the center
-    // The extra space equals roughly half the typical viewport width for the chart
-    const baseChartWidth = allHourly.length * HOUR_WIDTH;
-    const extraScrollSpace = 400; // Approximate half-width for centering the last point
-    const chartWidth = baseChartWidth + extraScrollSpace;
+    })), [hourlyData]);
+    const hasHourly = allHourly.some((point) => point.timestamp.slice(0, 10) === selectedDate);
+    const [viewportWidth, setViewportWidth] = useState(0);
     const chartHeight = mobile ? COMPACT_CHART_HEIGHT : CHART_HEIGHT;
     // The current moment, refreshed every minute, drawn at its exact position between hours.
     const [nowMs, setNowMs] = useState(() => Date.now());
@@ -166,14 +180,15 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     }, []);
     const firstTs = allHourly[0]?.ts ?? 0;
     const lastTs = allHourly[allHourly.length - 1]?.ts ?? 0;
-    const pxPerMs = lastTs > firstTs ? (chartWidth - 10) / (lastTs - firstTs) : 0;
-    const xOf = (ts: number) => (ts - firstTs) * pxPerMs;
+    const duration = lastTs - firstTs;
+    // Add half a viewport on both sides so the first and last hours can reach the cursor.
+    const inset = viewportWidth / 2;
+    const plotWidth = duration > 0 ? Math.max(1, Math.round(duration / HOUR_MS * HOUR_WIDTH)) : 0;
+    const chartWidth = Math.max(1, plotWidth + viewportWidth);
+    const domain = duration > 0 ? [firstTs, lastTs] : [firstTs - HOUR_MS / 2, lastTs + HOUR_MS / 2];
     const nowPoint = interpolateAt(allHourly, nowMs);
-    const nowX = xOf(nowMs);
-    const [highlightedTs, setHighlightedTs] = useState<number | null>(null);
+    const nowX = inset + (duration > 0 ? (nowMs - firstTs) / duration * plotWidth : 0);
     const [centerTs, setCenterTs] = useState<number | null>(null);
-    const [visibleFirstTs, setVisibleFirstTs] = useState<number>(firstTs);
-    const [visibleLastTs, setVisibleLastTs] = useState<number>(lastTs);
     const [statMenuAnchor, setStatMenuAnchor] = useState<HTMLElement | null>(null);
     const [visibleStats, setVisibleStats] = useState<MeasureKey[]>(['temp', 'wind', 'rain']);
 
@@ -193,7 +208,6 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
 
     // Vertical wheel over the hourly chart scrolls it through time: up is forward, down is back.
     // Horizontal wheel/trackpad gestures keep their normal behaviour.
-    const hasHourly = hourlyForSelected.length > 0;
     useEffect(() => {
         const el = scrollRef.current;
         if (!el) return;
@@ -206,85 +220,120 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         return () => el.removeEventListener('wheel', onWheel);
     }, [hasHourly]);
 
-    // Update visible range for clamping now indicator
     useLayoutEffect(() => {
         const el = scrollRef.current;
-        if (!el || pxPerMs === 0) {
-            setVisibleFirstTs(firstTs);
-            setVisibleLastTs(lastTs);
-            return;
+        if (!el) return;
+        const measure = () => setViewportWidth(el.clientWidth);
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [hasHourly]);
+
+    const cancelSettle = useCallback(() => {
+        if (settleTimer.current !== null) clearTimeout(settleTimer.current);
+        settleTimer.current = null;
+    }, []);
+    useEffect(() => cancelSettle, [cancelSettle, hasHourly]);
+
+    // The real marker scrolls with the plot. Only toggle a fixed left marker when it leaves
+    // the viewport; never move a clamped SVG line or update React state on a scroll event.
+    const updateNowMarker = useCallback((el: HTMLDivElement) => {
+        const stage = stageRef.current;
+        if (!stage) return;
+        const markerInRange = nowMs >= firstTs && nowMs <= lastTs;
+        const viewportX = nowX - el.scrollLeft;
+        const next = String(markerInRange &&
+            (viewportX < MARKER_EDGE_INSET || viewportX > el.clientWidth - MARKER_EDGE_INSET));
+        if (stage.dataset.nowPinned !== next) stage.dataset.nowPinned = next;
+    }, [firstTs, lastTs, nowMs, nowX]);
+
+    const positionAt = useCallback((el: HTMLDivElement, ts: number) => {
+        const left = duration > 0 ? Math.max(0, Math.min(plotWidth, (ts - firstTs) / duration * plotWidth)) : 0;
+        if (Math.abs(el.scrollLeft - left) > 0.5) {
+            el.scrollLeft = left;
+            expectedScrollLeft.current = el.scrollLeft;
         }
-        const vFirstTs = firstTs + (el.scrollLeft / pxPerMs);
-        const vLastTs = vFirstTs + (el.clientWidth / pxPerMs);
-        setVisibleFirstTs(vFirstTs);
-        setVisibleLastTs(vLastTs);
-    });
+    }, [duration, firstTs, plotWidth]);
 
-    // Date of the hourly point in the middle of the visible chart area.
-    const dateAtCenter = (el: HTMLDivElement) => {
-        const x = el.scrollLeft + el.clientWidth / 2;
-        if (allHourly.length === 0) return undefined;
-        const ts = pxPerMs > 0 ? firstTs + x / pxPerMs : firstTs;
-        return moment(Math.min(lastTs, Math.max(firstTs, ts))).format('YYYY-MM-DD');
-    };
+    const dayTarget = allHourly.find((point) => point.timestamp.startsWith(`${selectedDate}T12`))?.ts
+        ?? allHourly.find((point) => point.timestamp.startsWith(selectedDate))?.ts;
+    const isNowAvailable = nowPoint !== null;
+    const openingTarget = isTodaySelected && isNowAvailable ? nowMs : dayTarget;
+    // Use the current opening target without re-centering on each minute tick.
+    const openingTargetRef = useRef(openingTarget);
+    useLayoutEffect(() => { openingTargetRef.current = openingTarget; }, [openingTarget]);
 
-    // Centers the selected day in the chart when it was chosen elsewhere (or the data shifted).
-    const firstHour = allHourly[0]?.timestamp;
     useLayoutEffect(() => {
         const el = scrollRef.current;
-        const bySelection = scrollSelectedDate.current === selectedDate;
+        if (!el || !viewportWidth) return;
+        const changedDay = lastLayoutDate.current !== selectedDate;
+        lastLayoutDate.current = selectedDate;
+        const selectedByScroll = scrollSelectedDate.current === selectedDate;
         scrollSelectedDate.current = null;
-        if (bySelection) return;
-        if (!el || el.clientWidth === 0 || dateAtCenter(el) === selectedDate) return;
-        const noon = allHourly.findIndex((point) => point.timestamp.startsWith(`${selectedDate}T12`));
-        const target = noon >= 0 ? noon : allHourly.findIndex((point) => point.timestamp.startsWith(selectedDate));
-        if (target >= 0) el.scrollLeft = xOf(allHourly[target].ts) - el.clientWidth / 2;
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectedDate, firstHour, hourlyForSelected.length > 0]);
+        const previous = settledTime.current;
+        const keepCenter = previous !== null && previous >= firstTs && previous <= lastTs &&
+            (!changedDay || selectedByScroll);
+        if (changedDay && selectedByScroll && keepCenter) return;
 
-    // Selects today and positions the chart so the current hour is in the center.
-    const jumpToNow = () => {
-        const el = scrollRef.current;
-        if (!nowPoint) return;
-        const todayDate = moment(nowMs).format('YYYY-MM-DD');
-        if (todayDate !== selectedDate) {
-            scrollSelectedDate.current = todayDate;
-            onSelectDate?.(todayDate);
+        cancelSettle();
+        const target = keepCenter ? previous : openingTargetRef.current;
+        if (target === undefined) return;
+        settledTime.current = target;
+        positionAt(el, target);
+        if (!keepCenter) setCenterTs(isTodaySelected && isNowAvailable ? null : target);
+    }, [cancelSettle, dayTarget, firstTs, hasHourly, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable]);
+
+    useLayoutEffect(() => {
+        if (scrollRef.current) updateNowMarker(scrollRef.current);
+    }, [hasHourly, updateNowMarker, viewportWidth, selectedDate]);
+
+    const selectDateAt = (ts: number) => {
+        const date = moment(ts).format('YYYY-MM-DD');
+        if (onSelectDate && date !== selectedDate) {
+            scrollSelectedDate.current = date;
+            onSelectDate(date);
         }
-        if (el) el.scrollLeft = nowX - el.clientWidth / 2;
     };
 
-    // Timestamp of the hourly point in the middle of the visible chart area.
-    const tsAtCenter = (el: HTMLDivElement) => {
-        const x = el.scrollLeft + el.clientWidth / 2;
-        if (allHourly.length === 0) return undefined;
-        const ts = pxPerMs > 0 ? firstTs + x / pxPerMs : firstTs;
-        return Math.min(lastTs, Math.max(firstTs, ts));
+    const jumpToNow = () => {
+        if (!nowPoint) return;
+        cancelSettle();
+        settledTime.current = nowMs;
+        setCenterTs(null);
+        if (scrollRef.current) {
+            positionAt(scrollRef.current, nowMs);
+            updateNowMarker(scrollRef.current);
+        }
+        selectDateAt(nowMs);
     };
 
-    // Selects the day under the center of the chart as the user scrolls.
     const handleScroll = (event: React.UIEvent<HTMLDivElement>) => {
         const el = event.currentTarget;
-        const ts = tsAtCenter(el);
-        if (ts !== undefined) {
+        updateNowMarker(el);
+        const expected = expectedScrollLeft.current;
+        expectedScrollLeft.current = null;
+        if (expected !== null && Math.abs(el.scrollLeft - expected) < 1) return;
+
+        cancelSettle();
+        settleTimer.current = setTimeout(() => {
+            settleTimer.current = null;
+            const ratio = plotWidth > 0 ? Math.max(0, Math.min(1, el.scrollLeft / plotWidth)) : 0;
+            const at = firstTs + ratio * duration;
+            const ts = snapToNearbyHour(allHourly, at);
+            if (ts !== at) positionAt(el, ts);
+            settledTime.current = ts;
             setCenterTs(ts);
-        }
-        const date = dateAtCenter(el);
-        if (date && date !== selectedDate) {
-            scrollSelectedDate.current = date;
-            onSelectDate?.(date);
-        }
+            selectDateAt(ts);
+        }, SCROLL_SETTLE_MS);
     };
 
-    // Get the point at the center of the visible chart, or use the current point if not scrolling
     const centerPoint = centerTs !== null ? interpolateAt(allHourly, centerTs) : null;
     const currentPoint = centerPoint ?? (isTodaySelected ? nowPoint : null);
     const headlineTemperature = currentPoint ? readingOf(currentPoint, 'temperature') : temperature_2m_max;
     const headlineWind = currentPoint ? readingOf(currentPoint, 'wind') : windspeed_10m_max;
     const headlineRainChance = currentPoint ? readingOf(currentPoint, 'rainChance') : precipitation_probability_max;
-
-    // Clamp nowMs to visible range for edge display when now is off-screen
-    const nowTsClamped = Math.max(visibleFirstTs, Math.min(visibleLastTs, nowMs));
 
     return (
         <Box className={`${styles.weatherCard} ${theme.palette.mode === 'dark' ? styles.dark : ''} ${mobile ? styles.mobile : ''}`}>
@@ -350,7 +399,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                     <Typography className={styles.metricValue}>{clockTime(sunset)}</Typography>
                 </Box>
             </Box>
-            {hourlyForSelected.length > 0 && (
+            {hasHourly && (
                 <Box className={styles.hourlySection}>
                     <Box className={styles.chartHeader}>
                         <Typography className={styles.chartTitle}>Hourly Weather</Typography>
@@ -373,7 +422,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                             ))}
                         </Menu>
                     </Box>
-                    <Box sx={{ display: 'flex' }}>
+                    <Box ref={stageRef} className={styles.timelineStage}>
                         <Box
                             ref={scrollRef}
                             role="region"
@@ -382,36 +431,33 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                             onScroll={handleScroll}
                             sx={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', height: chartHeight + SCROLLBAR_ALLOWANCE }}
                         >
-                            <LineChart onMouseMove={(state) => {
-                                if (state?.activeLabel != null) setHighlightedTs(Number(state.activeLabel));
-                            }} width={chartWidth} height={chartHeight} data={allHourly} margin={{ left: 0, right: 10 }}>
+                            <LineChart width={viewportWidth > 0 ? chartWidth : Math.max(plotWidth, HOUR_WIDTH)} height={chartHeight} data={allHourly}
+                                margin={{ top: 5, bottom: 5, left: duration > 0 ? inset : 0, right: duration > 0 ? inset : 0 }}>
                                 <CartesianGrid strokeDasharray="3 3" stroke={theme.palette.divider} />
-                                <XAxis dataKey="ts" type="number" scale="time" domain={[firstTs, lastTs]} ticks={allHourly.filter((_, index) => index % 2 === 0).map((point) => point.ts)} tickFormatter={(value) => moment(value).format('h A')} tick={{ fill: theme.palette.text.secondary, fontSize: 11 }} />
+                                <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow height={30} ticks={allHourly.filter((_, index) => index % 2 === 0).map((point) => point.ts)} tickFormatter={(value) => moment(value).format('h A')} tick={{ fill: theme.palette.text.secondary, fontSize: 11 }} />
                                 {yAxes}
                                 {allHourly.filter((point) => point.timestamp.slice(11, 13) === '00').map((point) => (
                                     <ReferenceLine yAxisId="temp" key={point.timestamp} x={point.ts} stroke={theme.palette.divider} label={{ value: moment(point.timestamp).format('ddd M/D'), position: 'insideTopLeft', fontSize: 11, fill: theme.palette.text.secondary }} />
                                 ))}
                                 {nowPoint && (
-                                    <ReferenceLine yAxisId="temp" x={nowTsClamped} stroke="#d32f2f" strokeWidth={2} strokeDasharray="4 3" label={{ value: 'Now', position: 'insideTopRight', fontSize: 11, fontWeight: 700, fill: '#d32f2f' }} />
-                                )}
-                                {centerTs !== null && (
-                                    <ReferenceLine yAxisId="temp" x={centerTs} stroke={theme.palette.primary.main} strokeWidth={2} />
+                                    <ReferenceLine className={styles.onChartNow} yAxisId="temp" x={nowMs} stroke="#d32f2f" strokeWidth={2} strokeDasharray="4 3" label={{ value: 'Now', position: 'insideTopRight', fontSize: 11, fontWeight: 700, fill: '#d32f2f' }} />
                                 )}
                                 {chartLines()}
                                 {nowPoint && shownMeasures.map((measure) => {
                                     const value = readingOf(nowPoint, measure.field);
                                     return value !== null ? (
-                                        <ReferenceDot key={`now-${measure.key}`} yAxisId={measure.key} x={nowTsClamped} y={value} r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />
-                                    ) : null;
-                                })}
-                                {centerPoint && shownMeasures.map((measure) => {
-                                    const value = readingOf(centerPoint, measure.field);
-                                    return value !== null ? (
-                                        <ReferenceDot key={`center-${measure.key}`} yAxisId={measure.key} x={centerTs!} y={value} r={5} fill={measure.color} stroke="#fff" strokeWidth={2} ifOverflow="visible" />
+                                        <ReferenceDot className={styles.onChartNow} key={`now-${measure.key}`} yAxisId={measure.key} x={nowMs} y={value} r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />
                                     ) : null;
                                 })}
                             </LineChart>
                         </Box>
+                        <Box aria-hidden="true" className={styles.timelineCursor}
+                            sx={{ borderColor: theme.palette.primary.main, height: chartHeight - 40 }} />
+                        {nowPoint && (
+                            <Box aria-hidden="true" className={styles.pinnedNow} sx={{ height: chartHeight - 40 }}>
+                                <span>Now</span>
+                            </Box>
+                        )}
                     </Box>
                 </Box>
             )}
