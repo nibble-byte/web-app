@@ -190,12 +190,10 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const nowX = inset + (duration > 0 ? (nowMs - firstTs) / duration * plotWidth : 0);
     const [centerTs, setCenterTs] = useState<number | null>(null);
     const [statMenuAnchor, setStatMenuAnchor] = useState<HTMLElement | null>(null);
-    const [visibleStats, setVisibleStats] = useState<MeasureKey[]>(['temp', 'wind', 'rain']);
-
-    const [visibleLines, setVisibleLines] = useState<Record<MeasureKey, boolean>>(DEFAULT_VISIBLE);
+    const [visibleMeasures, setVisibleMeasures] = useState<Record<MeasureKey, boolean>>(DEFAULT_VISIBLE);
     const [lineMenuAnchor, setLineMenuAnchor] = useState<HTMLElement | null>(null);
-    const toggleLine = (key: MeasureKey) => setVisibleLines((current) => ({ ...current, [key]: !current[key] }));
-    const shownMeasures = MEASURES.filter((measure) => visibleLines[measure.key]);
+    const toggleMeasure = (key: MeasureKey) => setVisibleMeasures((current) => ({ ...current, [key]: !current[key] }));
+    const shownMeasures = MEASURES.filter((measure) => visibleMeasures[measure.key]);
 
     // Each line gets its own hidden y scale so very different units stay readable together.
     const yAxes = MEASURES.map((measure) => (
@@ -368,16 +366,15 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                     onClick={(event) => setStatMenuAnchor(event.currentTarget)}>Stats ▾</Button>
                 <Menu anchorEl={statMenuAnchor} open={!!statMenuAnchor} onClose={() => setStatMenuAnchor(null)}>
                     {MEASURES.map((measure) => (
-                        <MenuItem key={measure.key} onClick={() => setVisibleStats((current) =>
-                            current.includes(measure.key) ? current.filter((key) => key !== measure.key) : [...current, measure.key])}>
-                            <Checkbox checked={visibleStats.includes(measure.key)} tabIndex={-1} disableRipple inputProps={{ 'aria-label': measure.label }} />
+                        <MenuItem key={measure.key} aria-label={measure.label} onClick={() => toggleMeasure(measure.key)}>
+                            <Checkbox checked={visibleMeasures[measure.key]} tabIndex={-1} disableRipple inputProps={{ 'aria-label': measure.label }} />
                             {measure.label}
                         </MenuItem>
                     ))}
                 </Menu>
             </Box>
             <Box className={styles.metrics}>
-                {MEASURES.filter((measure) => visibleStats.includes(measure.key)).map((measure) => {
+                {shownMeasures.map((measure) => {
                     const value = currentPoint ? readingOf(currentPoint, measure.field)
                         : measure.key === 'wind' ? headlineWind : measure.key === 'rain' ? headlineRainChance
                         : measure.key === 'temp' ? headlineTemperature : null;
@@ -412,9 +409,9 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                         </Button>
                         <Menu anchorEl={lineMenuAnchor} open={!!lineMenuAnchor} onClose={() => setLineMenuAnchor(null)}>
                             {MEASURES.map((measure) => (
-                                <MenuItem key={measure.key} dense onClick={() => toggleLine(measure.key)}>
+                                <MenuItem key={measure.key} dense onClick={() => toggleMeasure(measure.key)}>
                                     <FormControlLabel
-                                        control={<Checkbox size="small" sx={{ color: measure.color, '&.Mui-checked': { color: measure.color } }} checked={visibleLines[measure.key]} tabIndex={-1} disableRipple />}
+                                        control={<Checkbox size="small" sx={{ color: measure.color, '&.Mui-checked': { color: measure.color } }} checked={visibleMeasures[measure.key]} tabIndex={-1} disableRipple />}
                                         label={<><span className={styles.swatch} style={{ background: measure.color }} aria-hidden="true" />{measure.label}</>}
                                         onClick={(event) => event.preventDefault()}
                                     />
