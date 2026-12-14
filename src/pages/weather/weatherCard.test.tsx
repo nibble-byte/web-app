@@ -69,7 +69,8 @@ describe('WeatherCard', () => {
     expect(metric('RAIN CHANCE')).toHaveTextContent('20%')
     expect(metric('SUNRISE')).toHaveTextContent('6:30 AM')
     expect(metric('SUNSET')).toHaveTextContent('6:45 PM')
-    expect(screen.queryByLabelText('Unavailable')).not.toBeInTheDocument()
+    // Precipitation is charted by default but this card has no hourly or daily total.
+    expect(screen.getByLabelText('Unavailable')).toBe(metric('PRECIPITATION').querySelector('[aria-label=Unavailable]'))
   })
 
   it('shows placeholders instead of zeros or invalid values for missing measurements', () => {
@@ -256,6 +257,44 @@ describe('WeatherCard', () => {
       await user.click(screen.getByRole('menuitem', { name: 'Humidity' }))
       expect(humidity).toBeChecked()
       expect(lineCount()).toBe(5)
+    })
+
+    it('shares checked metrics and visibility between Lines and Stats in both directions', async () => {
+      const user = userEvent.setup()
+      renderCard(forecast(), hourlyFor('2026-03-10'))
+      const openLines = () => user.click(screen.getByRole('button', { name: 'Choose lines' }))
+      const openStats = () => user.click(screen.getByRole('button', { name: 'Choose summary stats' }))
+      const closeMenu = () => user.keyboard('{Escape}')
+
+      expect(metric('PRECIPITATION')).toBeInTheDocument()
+      expect(screen.queryByText('HUMIDITY')).not.toBeInTheDocument()
+
+      await openLines()
+      await user.click(screen.getByRole('menuitem', { name: 'Humidity' }))
+      expect(metric('HUMIDITY')).toBeInTheDocument()
+      expect(lineCount()).toBe(5)
+
+      await closeMenu()
+      await openStats()
+      expect(screen.getByRole('checkbox', { name: 'Humidity' })).toBeChecked()
+      await user.click(screen.getByRole('menuitem', { name: 'Humidity' }))
+      expect(screen.queryByText('HUMIDITY')).not.toBeInTheDocument()
+      expect(lineCount()).toBe(4)
+      await user.click(screen.getByRole('menuitem', { name: 'Dew point' }))
+      expect(metric('DEW POINT')).toBeInTheDocument()
+      expect(lineCount()).toBe(5)
+
+      await closeMenu()
+      await openLines()
+      expect(screen.getByRole('checkbox', { name: 'Humidity' })).not.toBeChecked()
+      expect(screen.getByRole('checkbox', { name: 'Dew point' })).toBeChecked()
+      await user.click(screen.getByRole('menuitem', { name: 'Dew point' }))
+      expect(screen.queryByText('DEW POINT')).not.toBeInTheDocument()
+      expect(lineCount()).toBe(4)
+
+      await closeMenu()
+      expect(metric('SUNRISE')).toBeInTheDocument()
+      expect(metric('SUNSET')).toBeInTheDocument()
     })
 
     it('has no visible y axes', () => {
