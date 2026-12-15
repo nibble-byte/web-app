@@ -334,11 +334,11 @@ describe('WeatherCard', () => {
         windspeed_10m: Array.from({ length: 48 }, () => 0),
       }
 
-      const renderScrollable = (onSelectDate: (date: string) => void) => {
+      const renderScrollable = (onSelectDate: (date: string) => void, hourlyData = twoDays) => {
         renderWithProviders(
           <WeatherCard
             forecastData={forecast()}
-            hourlyData={twoDays}
+            hourlyData={hourlyData}
             onClose={onClose}
             onSelectDate={onSelectDate}
           />
@@ -406,6 +406,36 @@ describe('WeatherCard', () => {
         fireEvent.scroll(region) // The snap itself must not schedule another selection.
         act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
         expect(onSelectDate).not.toHaveBeenCalled()
+      })
+
+      it('keeps both sets of dots anchored and only updates the cursor readings after settling', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
+        const region = renderScrollable(vi.fn(), {
+          ...twoDays,
+          temperature_2m: Array.from({ length: 48 }, (_, index) => 40 + index),
+          windspeed_10m: Array(48).fill(null),
+        })
+        const stage = region.parentElement!
+        const dot = (x: string) => stage.querySelector(`circle[cx="${x}"][fill="#187a72"]`)!
+        const cursorAtRest = dot('50%')
+        const nowAtRest = dot('3')
+        const y = cursorAtRest.getAttribute('cy')
+        expect(nowAtRest).toHaveAttribute('cy', y!)
+        expect(stage.querySelectorAll('circle[cx="50%"]')).toHaveLength(3)
+        expect(stage.querySelectorAll('circle[cx="3"]')).toHaveLength(3)
+
+        region.scrollLeft = 36 * 44
+        fireEvent.scroll(region)
+        expect(stage).toHaveAttribute('data-now-pinned', 'true')
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
+        expect(dot('50%')).toBe(cursorAtRest)
+        expect(dot('50%')).toHaveAttribute('cy', y!)
+        expect(dot('3')).toBe(nowAtRest)
+
+        act(() => vi.advanceTimersByTime(1))
+        expect(dot('50%')).not.toHaveAttribute('cy', y!)
+        expect(dot('3')).toHaveAttribute('cy', y!)
       })
 
       it('keeps the marker on the left when now is off either edge and preserves non-nearby times', () => {
