@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { Box, Button, Checkbox, FormControlLabel, Menu, MenuItem, Typography } from '@mui/material';
 import moment from 'moment';
 import styles from './weatherCard.module.css';
@@ -138,6 +139,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
 }) => {
     const scrollRef = useRef<HTMLDivElement>(null);
     const stageRef = useRef<HTMLDivElement>(null);
+    const [markerOverlay, setMarkerOverlay] = useState<SVGSVGElement | null>(null);
     const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const expectedScrollLeft = useRef<number | null>(null);
     const settledTime = useRef<number | null>(null);
@@ -442,9 +444,34 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                                 {chartLines()}
                                 {nowPoint && shownMeasures.map((measure) => {
                                     const value = readingOf(nowPoint, measure.field);
-                                    return value !== null ? (
-                                        <ReferenceDot className={styles.onChartNow} key={`now-${measure.key}`} yAxisId={measure.key} x={nowMs} y={value} r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />
-                                    ) : null;
+                                    return value !== null && (
+                                        <ReferenceDot key={`now-${measure.key}`} yAxisId={measure.key} x={nowMs} y={value}
+                                            shape={({ cx, cy }: { cx?: number; cy?: number }) => (
+                                                <>
+                                                    <circle className={styles.onChartNow} cx={cx} cy={cy}
+                                                        r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />
+                                                    {markerOverlay && createPortal(
+                                                        <circle className={styles.pinnedNowDot} cx={3} cy={cy}
+                                                            r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />,
+                                                        markerOverlay
+                                                    )}
+                                                </>
+                                            )}
+                                        />
+                                    );
+                                })}
+                                {currentPoint && markerOverlay && shownMeasures.map((measure) => {
+                                    const value = readingOf(currentPoint, measure.field);
+                                    return value !== null && (
+                                        <ReferenceDot key={`cursor-${measure.key}`} yAxisId={measure.key} x={currentPoint.ts} y={value}
+                                            // Use the chart's real y scale, but anchor x to the fixed cursor.
+                                            shape={({ cy }: { cy?: number }) => createPortal(
+                                                <circle cx="50%" cy={cy} r={5} fill={measure.color}
+                                                    stroke="#fff" strokeWidth={2} />,
+                                                markerOverlay
+                                            )}
+                                        />
+                                    );
                                 })}
                             </LineChart>
                         </Box>
@@ -455,6 +482,8 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                                 <span>Now</span>
                             </Box>
                         )}
+                        <svg ref={setMarkerOverlay} aria-hidden="true" className={styles.markerOverlay}
+                            height={chartHeight} />
                     </Box>
                 </Box>
             )}

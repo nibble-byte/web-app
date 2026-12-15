@@ -348,3 +348,20 @@
 .timelineStage[data-now-pinned='true'] .onChartNow {
   visibility: hidden;
 }
+
+.markerOverlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.pinnedNowDot {
+  visibility: hidden;
+}
+
+.timelineStage[data-now-pinned='true'] .pinnedNowDot {
+  visibility: visible;
+}
