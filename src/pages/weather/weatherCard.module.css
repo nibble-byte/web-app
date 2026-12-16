@@ -313,6 +313,17 @@
   min-width: 0;
 }
 
+.timelineDragSurface {
+  width: max-content;
+  touch-action: pan-y pinch-zoom;
+  cursor: grab;
+  user-select: none;
+}
+
+.timelineDragSurface[data-dragging] {
+  cursor: grabbing;
+}
+
 .timelineCursor,
 .pinnedNow {
   position: absolute;

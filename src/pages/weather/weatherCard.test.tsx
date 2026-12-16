@@ -377,6 +377,120 @@ describe('WeatherCard', () => {
         expect(region.scrollLeft).toBe(500)
       })
 
+      const startDragTest = (onSelectDate = vi.fn(), pointerType = 'mouse') => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
+        const region = renderScrollable(onSelectDate)
+        Object.defineProperty(region, 'scrollWidth', { value: 400 + 47 * 44 })
+        region.scrollLeft = 700
+        const surface = region.firstElementChild!
+        const point = (type: string, x: number, time: number, y = 100) => {
+          const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 })
+          Object.defineProperties(event, {
+            isPrimary: { value: true },
+            pointerId: { value: 1 },
+            pointerType: { value: pointerType },
+            timeStamp: { value: time },
+          })
+          fireEvent(surface, event)
+        }
+        return { region, surface, point }
+      }
+
+      it('drags the chart both ways and waits until release before settling', () => {
+        const onSelectDate = vi.fn()
+        const { region, surface, point } = startDragTest(onSelectDate)
+        const cursor = region.nextElementSibling
+
+        point('pointerdown', 200, 0)
+        point('pointermove', 197, 16)
+        expect(region.scrollLeft).toBe(700)
+        point('pointermove', 140, 32)
+        expect(region.scrollLeft).toBe(760)
+        expect(surface).toHaveAttribute('data-dragging', 'true')
+        point('pointermove', 220, 48)
+        expect(region.scrollLeft).toBe(680)
+        fireEvent.scroll(region)
+        act(() => vi.advanceTimersByTime(300))
+        expect(onSelectDate).not.toHaveBeenCalled()
+        expect(region.nextElementSibling).toBe(cursor)
+
+        point('pointerup', 220, 348)
+        expect(surface).not.toHaveAttribute('data-dragging')
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
+        expect(region.scrollLeft).toBe(680)
+        expect(onSelectDate).not.toHaveBeenCalled()
+        act(() => vi.advanceTimersByTime(1))
+        expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
+      })
+
+      it('coasts and slows after a touch swipe, then settles at the final time', () => {
+        const onSelectDate = vi.fn()
+        const { region, point } = startDragTest(onSelectDate, 'touch')
+        point('pointerdown', 220, 0)
+        point('pointermove', 180, 20)
+        point('pointermove', 160, 40)
+        expect(region.scrollLeft).toBe(760)
+        point('pointerup', 160, 45)
+        act(() => vi.advanceTimersByTime(96))
+        const early = region.scrollLeft
+        expect(early).toBeGreaterThan(760)
+        act(() => vi.advanceTimersByTime(96))
+        expect(region.scrollLeft - early).toBeGreaterThan(0)
+        expect(region.scrollLeft - early).toBeLessThan(early - 760)
+        expect(onSelectDate).not.toHaveBeenCalled()
+        act(() => vi.advanceTimersByTime(1600))
+        expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
+      })
+
+      it('does not turn a vertical touch into a swipe', () => {
+        const { region, surface, point } = startDragTest(vi.fn(), 'touch')
+        point('pointerdown', 220, 0)
+        point('pointermove', 218, 20, 140)
+        point('pointermove', 140, 40, 160)
+        point('pointerup', 140, 45, 160)
+        act(() => vi.advanceTimersByTime(400))
+        expect(region.scrollLeft).toBe(700)
+        expect(surface).not.toHaveAttribute('data-dragging')
+      })
+
+      it('lets a new press stop the fling and clamps movement at the edge', () => {
+        const { region, point } = startDragTest()
+        point('pointerdown', 220, 0)
+        point('pointermove', 160, 20)
+        point('pointerup', 160, 25)
+        act(() => vi.advanceTimersByTime(64))
+        point('pointerdown', 220, 89)
+        const stopped = region.scrollLeft
+        act(() => vi.advanceTimersByTime(96))
+        expect(region.scrollLeft).toBe(stopped)
+
+        point('pointermove', 2200, 200)
+        expect(region.scrollLeft).toBe(0)
+        point('pointerup', 2200, 205)
+        act(() => vi.advanceTimersByTime(400))
+        expect(region.scrollLeft).toBe(0)
+      })
+
+      it('allows direct dragging without inertia when reduced motion is requested', () => {
+        vi.stubGlobal('matchMedia', (query: string) => ({
+          matches: query === '(prefers-reduced-motion: reduce)',
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }))
+        try {
+          const { region, point } = startDragTest()
+          point('pointerdown', 220, 0)
+          point('pointermove', 160, 20)
+          point('pointerup', 160, 25)
+          act(() => vi.advanceTimersByTime(120))
+          expect(region.scrollLeft).toBe(760)
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      })
+
       it('restarts the debounce, then snaps a nearby hour under the unchanged cursor', () => {
         vi.useFakeTimers()
         vi.setSystemTime(new Date(2026, 2, 10, 1, 20))

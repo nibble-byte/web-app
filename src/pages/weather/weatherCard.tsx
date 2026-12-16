@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Box, Button, Checkbox, FormControlLabel, Menu, MenuItem, Typography } from '@mui/material';
 import moment from 'moment';
 import styles from './weatherCard.module.css';
+import { useTimelineDrag } from './useTimelineDrag';
 import { weatherCodeIcons } from './weatherCodeMapping';
 import {
     LineChart,
@@ -206,20 +207,6 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
             <Line key={measure.key} yAxisId={measure.key} type="monotone" dataKey={measure.field} stroke={measure.color} strokeWidth={measure.width ?? 2} dot={false} isAnimationActive={false} />
         ));
 
-    // Vertical wheel over the hourly chart scrolls it through time: up is forward, down is back.
-    // Horizontal wheel/trackpad gestures keep their normal behaviour.
-    useEffect(() => {
-        const el = scrollRef.current;
-        if (!el) return;
-        const onWheel = (event: WheelEvent) => {
-            if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-            event.preventDefault();
-            el.scrollLeft -= event.deltaY;
-        };
-        el.addEventListener('wheel', onWheel, { passive: false });
-        return () => el.removeEventListener('wheel', onWheel);
-    }, [hasHourly]);
-
     useLayoutEffect(() => {
         const el = scrollRef.current;
         if (!el) return;
@@ -257,6 +244,46 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         }
     }, [duration, firstTs, plotWidth]);
 
+    const selectDateAt = useCallback((ts: number) => {
+        const date = moment(ts).format('YYYY-MM-DD');
+        if (onSelectDate && date !== selectedDate) {
+            scrollSelectedDate.current = date;
+            onSelectDate(date);
+        }
+    }, [onSelectDate, selectedDate]);
+
+    const scheduleSettle = useCallback((el: HTMLDivElement) => {
+        cancelSettle();
+        settleTimer.current = setTimeout(() => {
+            settleTimer.current = null;
+            const ratio = plotWidth > 0 ? Math.max(0, Math.min(1, el.scrollLeft / plotWidth)) : 0;
+            const at = firstTs + ratio * duration;
+            const ts = snapToNearbyHour(allHourly, at);
+            if (ts !== at) positionAt(el, ts);
+            settledTime.current = ts;
+            setCenterTs(ts);
+            selectDateAt(ts);
+        }, SCROLL_SETTLE_MS);
+    }, [allHourly, cancelSettle, duration, firstTs, plotWidth, positionAt, selectDateAt]);
+
+    const { isMoving: isDraggingOrCoasting, stop: stopDrag, handlers: dragHandlers } =
+        useTimelineDrag(scrollRef, hasHourly, cancelSettle, scheduleSettle);
+
+    // Vertical wheel over the hourly chart scrolls it through time: up is forward, down is back.
+    // Horizontal wheel/trackpad gestures keep their normal behaviour.
+    useEffect(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+        const onWheel = (event: WheelEvent) => {
+            stopDrag(true);
+            if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+            event.preventDefault();
+            el.scrollLeft -= event.deltaY;
+        };
+        el.addEventListener('wheel', onWheel, { passive: false });
+        return () => el.removeEventListener('wheel', onWheel);
+    }, [hasHourly, stopDrag]);
+
     const dayTarget = allHourly.find((point) => point.timestamp.startsWith(`${selectedDate}T12`))?.ts
         ?? allHourly.find((point) => point.timestamp.startsWith(selectedDate))?.ts;
     const isNowAvailable = nowPoint !== null;
@@ -276,29 +303,24 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         const keepCenter = previous !== null && previous >= firstTs && previous <= lastTs &&
             (!changedDay || selectedByScroll);
         if (changedDay && selectedByScroll && keepCenter) return;
+        if (!changedDay && isDraggingOrCoasting()) return;
 
+        stopDrag();
         cancelSettle();
         const target = keepCenter ? previous : openingTargetRef.current;
         if (target === undefined) return;
         settledTime.current = target;
         positionAt(el, target);
         if (!keepCenter) setCenterTs(isTodaySelected && isNowAvailable ? null : target);
-    }, [cancelSettle, dayTarget, firstTs, hasHourly, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable]);
+    }, [cancelSettle, dayTarget, firstTs, hasHourly, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable, isDraggingOrCoasting, stopDrag]);
 
     useLayoutEffect(() => {
         if (scrollRef.current) updateNowMarker(scrollRef.current);
     }, [hasHourly, updateNowMarker, viewportWidth, selectedDate]);
 
-    const selectDateAt = (ts: number) => {
-        const date = moment(ts).format('YYYY-MM-DD');
-        if (onSelectDate && date !== selectedDate) {
-            scrollSelectedDate.current = date;
-            onSelectDate(date);
-        }
-    };
-
     const jumpToNow = () => {
         if (!nowPoint) return;
+        stopDrag();
         cancelSettle();
         settledTime.current = nowMs;
         setCenterTs(null);
@@ -315,18 +337,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         const expected = expectedScrollLeft.current;
         expectedScrollLeft.current = null;
         if (expected !== null && Math.abs(el.scrollLeft - expected) < 1) return;
-
-        cancelSettle();
-        settleTimer.current = setTimeout(() => {
-            settleTimer.current = null;
-            const ratio = plotWidth > 0 ? Math.max(0, Math.min(1, el.scrollLeft / plotWidth)) : 0;
-            const at = firstTs + ratio * duration;
-            const ts = snapToNearbyHour(allHourly, at);
-            if (ts !== at) positionAt(el, ts);
-            settledTime.current = ts;
-            setCenterTs(ts);
-            selectDateAt(ts);
-        }, SCROLL_SETTLE_MS);
+        if (!isDraggingOrCoasting()) scheduleSettle(el);
     };
 
     const centerPoint = centerTs !== null ? interpolateAt(allHourly, centerTs) : null;
@@ -430,50 +441,52 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                             onScroll={handleScroll}
                             sx={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', height: chartHeight + SCROLLBAR_ALLOWANCE }}
                         >
-                            <LineChart width={viewportWidth > 0 ? chartWidth : Math.max(plotWidth, HOUR_WIDTH)} height={chartHeight} data={allHourly}
-                                margin={{ top: 5, bottom: 5, left: duration > 0 ? inset : 0, right: duration > 0 ? inset : 0 }}>
-                                <CartesianGrid strokeDasharray="3 3" stroke={theme.palette.divider} />
-                                <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow height={30} ticks={allHourly.filter((_, index) => index % 2 === 0).map((point) => point.ts)} tickFormatter={(value) => moment(value).format('h A')} tick={{ fill: theme.palette.text.secondary, fontSize: 11 }} />
-                                {yAxes}
-                                {allHourly.filter((point) => point.timestamp.slice(11, 13) === '00').map((point) => (
-                                    <ReferenceLine yAxisId="temp" key={point.timestamp} x={point.ts} stroke={theme.palette.divider} label={{ value: moment(point.timestamp).format('ddd M/D'), position: 'insideTopLeft', fontSize: 11, fill: theme.palette.text.secondary }} />
-                                ))}
-                                {nowPoint && (
-                                    <ReferenceLine className={styles.onChartNow} yAxisId="temp" x={nowMs} stroke="#d32f2f" strokeWidth={2} strokeDasharray="4 3" label={{ value: 'Now', position: 'insideTopRight', fontSize: 11, fontWeight: 700, fill: '#d32f2f' }} />
-                                )}
-                                {chartLines()}
-                                {nowPoint && shownMeasures.map((measure) => {
-                                    const value = readingOf(nowPoint, measure.field);
-                                    return value !== null && (
-                                        <ReferenceDot key={`now-${measure.key}`} yAxisId={measure.key} x={nowMs} y={value}
-                                            shape={({ cx, cy }: { cx?: number; cy?: number }) => (
-                                                <>
-                                                    <circle className={styles.onChartNow} cx={cx} cy={cy}
-                                                        r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />
-                                                    {markerOverlay && createPortal(
-                                                        <circle className={styles.pinnedNowDot} cx={3} cy={cy}
-                                                            r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />,
-                                                        markerOverlay
-                                                    )}
-                                                </>
-                                            )}
-                                        />
-                                    );
-                                })}
-                                {currentPoint && markerOverlay && shownMeasures.map((measure) => {
-                                    const value = readingOf(currentPoint, measure.field);
-                                    return value !== null && (
-                                        <ReferenceDot key={`cursor-${measure.key}`} yAxisId={measure.key} x={currentPoint.ts} y={value}
-                                            // Use the chart's real y scale, but anchor x to the fixed cursor.
-                                            shape={({ cy }: { cy?: number }) => createPortal(
-                                                <circle cx="50%" cy={cy} r={5} fill={measure.color}
-                                                    stroke="#fff" strokeWidth={2} />,
-                                                markerOverlay
-                                            )}
-                                        />
-                                    );
-                                })}
-                            </LineChart>
+                            <div className={styles.timelineDragSurface} {...dragHandlers}>
+                                <LineChart width={viewportWidth > 0 ? chartWidth : Math.max(plotWidth, HOUR_WIDTH)} height={chartHeight} data={allHourly}
+                                    margin={{ top: 5, bottom: 5, left: duration > 0 ? inset : 0, right: duration > 0 ? inset : 0 }}>
+                                    <CartesianGrid strokeDasharray="3 3" stroke={theme.palette.divider} />
+                                    <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow height={30} ticks={allHourly.filter((_, index) => index % 2 === 0).map((point) => point.ts)} tickFormatter={(value) => moment(value).format('h A')} tick={{ fill: theme.palette.text.secondary, fontSize: 11 }} />
+                                    {yAxes}
+                                    {allHourly.filter((point) => point.timestamp.slice(11, 13) === '00').map((point) => (
+                                        <ReferenceLine yAxisId="temp" key={point.timestamp} x={point.ts} stroke={theme.palette.divider} label={{ value: moment(point.timestamp).format('ddd M/D'), position: 'insideTopLeft', fontSize: 11, fill: theme.palette.text.secondary }} />
+                                    ))}
+                                    {nowPoint && (
+                                        <ReferenceLine className={styles.onChartNow} yAxisId="temp" x={nowMs} stroke="#d32f2f" strokeWidth={2} strokeDasharray="4 3" label={{ value: 'Now', position: 'insideTopRight', fontSize: 11, fontWeight: 700, fill: '#d32f2f' }} />
+                                    )}
+                                    {chartLines()}
+                                    {nowPoint && shownMeasures.map((measure) => {
+                                        const value = readingOf(nowPoint, measure.field);
+                                        return value !== null && (
+                                            <ReferenceDot key={`now-${measure.key}`} yAxisId={measure.key} x={nowMs} y={value}
+                                                shape={({ cx, cy }: { cx?: number; cy?: number }) => (
+                                                    <>
+                                                        <circle className={styles.onChartNow} cx={cx} cy={cy}
+                                                            r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />
+                                                        {markerOverlay && createPortal(
+                                                            <circle className={styles.pinnedNowDot} cx={3} cy={cy}
+                                                                r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />,
+                                                            markerOverlay
+                                                        )}
+                                                    </>
+                                                )}
+                                            />
+                                        );
+                                    })}
+                                    {currentPoint && markerOverlay && shownMeasures.map((measure) => {
+                                        const value = readingOf(currentPoint, measure.field);
+                                        return value !== null && (
+                                            <ReferenceDot key={`cursor-${measure.key}`} yAxisId={measure.key} x={currentPoint.ts} y={value}
+                                                // Use the chart's real y scale, but anchor x to the fixed cursor.
+                                                shape={({ cy }: { cy?: number }) => createPortal(
+                                                    <circle cx="50%" cy={cy} r={5} fill={measure.color}
+                                                        stroke="#fff" strokeWidth={2} />,
+                                                    markerOverlay
+                                                )}
+                                            />
+                                        );
+                                    })}
+                                </LineChart>
+                            </div>
                         </Box>
                         <Box aria-hidden="true" className={styles.timelineCursor}
                             sx={{ borderColor: theme.palette.primary.main, height: chartHeight - 40 }} />
