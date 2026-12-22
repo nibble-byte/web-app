@@ -46,6 +46,33 @@ describe('Weather', () => {
     expect(search).toBeEnabled()
   })
 
+  it('uses the searched location date and hour through the fetch, calendar and card', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-03-11T04:30:00Z')) // 00:30 in New York, previous day in California
+    try {
+      mockFetch([
+        { match: 'zippopotam.us/us/10001', handler: () => jsonResponse(zippopotamResponse('40.75', '-73.99')) },
+        { match: 'archive-api.open-meteo.com', handler: () => jsonResponse({ ...buildOpenMeteoResponse(1, 0), timezone: 'America/New_York' }) },
+        { match: 'api.open-meteo.com/v1/forecast', handler: () => jsonResponse({ ...buildOpenMeteoResponse(2, 1), timezone: 'America/New_York' }) },
+      ])
+      renderWeather()
+      fireEvent.change(screen.getByLabelText('Zip Code'), { target: { value: '10001' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+      const today = await screen.findByRole('button', { name: /Wednesday, March 11, high/ })
+      expect(today).toHaveTextContent('Today')
+      fireEvent.click(today)
+      expect(await screen.findByText('TODAY’S CONDITIONS')).toBeInTheDocument()
+      expect(screen.getByText('NOW')).toBeInTheDocument()
+      expect(screen.getByText('TEMPERATURE').parentElement).toHaveTextContent('50.5°F')
+      fireEvent.click(screen.getByRole('button', { name: /Tuesday, March 10, high/ }))
+      fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
+      expect(screen.getByText('TODAY’S CONDITIONS')).toBeInTheDocument()
+      expect(screen.getByText('TEMPERATURE').parentElement).toHaveTextContent('50.5°F')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('loads and displays a forecast for a zip code', async () => {
     const user = userEvent.setup()
     const fetchMock = mockFetch([

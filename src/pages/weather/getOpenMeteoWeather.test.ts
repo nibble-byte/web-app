@@ -291,6 +291,19 @@ describe('getOpenMeteoWeather', () => {
       expect(result.daily.temperature_2m_max).toEqual([1, 2, 30, 40])
     })
 
+    it('retains location metadata across partial responses and prefers the forecast zone', async () => {
+      const archive = { ...buildOpenMeteoResponse(1, 0), timezone: 'America/New_York', utc_offset_seconds: -18000 }
+      const forecast = { ...buildOpenMeteoResponse(1, 1), timezone: 'America/New_York', utc_offset_seconds: -14400 }
+      mockFetch([
+        { match: ARCHIVE, handler: () => jsonResponse(archive) },
+        { match: FORECAST, handler: () => jsonResponse(forecast) },
+      ])
+      const update = vi.fn()
+      const result = await getOpenMeteoWeather(location, update)
+      expect(update.mock.calls.every(([snapshot]) => snapshot.timeZone?.name === 'America/New_York')).toBe(true)
+      expect(result.timeZone).toEqual({ name: 'America/New_York', offsetSeconds: -14400 })
+    })
+
     it('uses the API utc offset to decide what is in the past', async () => {
       vi.useFakeTimers({ toFake: ['Date'] })
       vi.setSystemTime(new Date('2026-03-12T20:00:00Z'))

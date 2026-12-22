@@ -1,3 +1,5 @@
+import { readWeatherTimeZone, type WeatherTimeZone } from './weatherTime'
+
 export interface DailyForecast {
   index: number
   time: string
@@ -44,6 +46,7 @@ export interface HourlyForecast {
 export interface ParsedForecast {
   dailyForecasts: DailyForecast[]
   hourly: HourlyForecast
+  timeZone?: WeatherTimeZone
   // Daily records dropped for having an invalid date or no usable measurement.
   omittedRecords: number
 }
@@ -199,6 +202,10 @@ export const parseForecast = (data: unknown): ParsedForecast => {
   const source = isRecord(data) ? data : {}
   const { forecasts, omitted } = parseDaily(source.daily)
   const hourly = parseHourly(source.hourly)
+  const normalizedZone = isRecord(source.timeZone) ? source.timeZone : {}
+  const timeZone = readWeatherTimeZone({
+    timezone: normalizedZone.name, utc_offset_seconds: normalizedZone.offsetSeconds,
+  }) ?? readWeatherTimeZone(source)
   if (forecasts.length === 0) {
     const dates = [...new Set(hourly.time.map((time) => time.slice(0, 10)))]
     if (dates.length === 0) throw new IncompleteForecastError()
@@ -216,12 +223,14 @@ export const parseForecast = (data: unknown): ParsedForecast => {
         sunset: null,
       })),
       hourly,
+      timeZone,
       omittedRecords: omitted,
     }
   }
   return {
     dailyForecasts: forecasts,
     hourly,
+    timeZone,
     omittedRecords: omitted,
   }
 }
@@ -264,6 +273,7 @@ export const mergeForecasts = (
 
   return {
     dailyForecasts: days,
+    timeZone: existing.timeZone ?? additional.timeZone,
     hourly: {
       time: times,
       temperature_2m: times.map((t) => points.get(t)!.temperature),

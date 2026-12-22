@@ -4,10 +4,12 @@ import useMediaQuery from "@mui/material/useMediaQuery";
 import moment, { Moment } from "moment";
 import styles from './calendar.module.css';
 import { DailyForecast } from './parseForecast';
+import { locationToday, type WeatherTimeZone } from './weatherTime';
 import { weatherCodeIcons } from './weatherCodeMapping';
 
 interface CalendarProps {
   dailyForecasts: DailyForecast[];
+  timeZone?: WeatherTimeZone;
   selectedForecastIndex: number | null;
   setSelectedForecastIndex: (index: number) => void;
   // 'grid' is the full month view; 'strip' is a single horizontally scrollable row of forecast days.
@@ -23,6 +25,7 @@ const STRIP_EDGE_THRESHOLD = 40;
 
 export const Calendar: React.FC<CalendarProps> = ({
   dailyForecasts,
+  timeZone,
   selectedForecastIndex,
   setSelectedForecastIndex,
   layout = 'grid',
@@ -46,10 +49,16 @@ export const Calendar: React.FC<CalendarProps> = ({
     if (selectedMonth) setViewedMonth(selectedMonth);
   }
 
-  const todayMonth = moment().format('YYYY-MM');
+  const [nowInstant, setNowInstant] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNowInstant(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+  const todayDate = locationToday(timeZone, nowInstant);
+  const todayMonth = todayDate.slice(0, 7);
   const shownMonth = viewedMonth ?? (months.includes(todayMonth) ? todayMonth : months[0]);
-  const previousMonth = moment(shownMonth + '-01').subtract(1, 'month').format('YYYY-MM');
-  const nextMonth = moment(shownMonth + '-01').add(1, 'month').format('YYYY-MM');
+  const previousMonth = moment.utc(shownMonth + '-01').subtract(1, 'month').format('YYYY-MM');
+  const nextMonth = moment.utc(shownMonth + '-01').add(1, 'month').format('YYYY-MM');
   // Several months of data, or a loader for earlier months, switches the grid to one month at a time.
   const monthView = months.length > 1 || !!onLoadMonth;
   const canGoPrevious = !!onLoadMonth || months.includes(previousMonth);
@@ -93,27 +102,27 @@ export const Calendar: React.FC<CalendarProps> = ({
 
   // Month view: five weeks (six if the month needs them) holding every day of the month. The
   // leading cells are filled with the previous month. Otherwise the range covers the whole forecast.
-  const monthStart = moment(shownMonth + '-01');
-  const monthEnd = moment(monthStart).endOf('month');
-  const monthEndOfWeek = moment(monthEnd).endOf('week');
-  const monthWeeks = Math.max(5, (monthEndOfWeek.diff(moment(monthStart).startOf('week'), 'days') + 1) / 7);
+  const monthStart = moment.utc(shownMonth + '-01');
+  const monthEnd = moment.utc(monthStart).endOf('month');
+  const monthEndOfWeek = moment.utc(monthEnd).endOf('week');
+  const monthWeeks = Math.max(5, (monthEndOfWeek.diff(moment.utc(monthStart).startOf('week'), 'days') + 1) / 7);
   const calendarStartDate = monthView
-    ? moment(monthEndOfWeek).subtract(monthWeeks, 'weeks').add(1, 'day').startOf('day')
-    : moment(dailyForecasts[0].time).startOf('week');
+    ? moment.utc(monthEndOfWeek).subtract(monthWeeks, 'weeks').add(1, 'day').startOf('day')
+    : moment.utc(dailyForecasts[0].time).startOf('week');
   const calendarEndDate = monthView
     ? monthEndOfWeek
-    : moment(dailyForecasts[dailyForecasts.length - 1].time).endOf('week');
+    : moment.utc(dailyForecasts[dailyForecasts.length - 1].time).endOf('week');
 
   // Total number of days to display in the grid.
   const totalCells = calendarEndDate.diff(calendarStartDate, "days") + 1;
 
   const calendarDates: Moment[] = Array.from({ length: totalCells }, (_, i) =>
-    moment(calendarStartDate).add(i, "days")
+    moment.utc(calendarStartDate).add(i, "days")
   );
 
   // Create an array of available forecast dates (formatted as YYYY-MM-DD).
   const availableDates = dailyForecasts.map((f) =>
-    moment(f.time).format("YYYY-MM-DD")
+    moment.utc(f.time).format("YYYY-MM-DD")
   );
 
   // Group calendarDates into weeks (arrays of 7 days)
@@ -126,14 +135,14 @@ export const Calendar: React.FC<CalendarProps> = ({
   const renderDay = (cellDate: Moment) => {
               const formattedDate = cellDate.format("YYYY-MM-DD");
               const isAvailable = availableDates.includes(formattedDate);
-              const isToday = cellDate.isSame(moment(), "day");
+              const isToday = formattedDate === todayDate;
               const isSelected =
                 selectedForecastIndex !== null &&
-                moment(dailyForecasts[selectedForecastIndex]?.time).isSame(cellDate, "day");
+                moment.utc(dailyForecasts[selectedForecastIndex]?.time).isSame(cellDate, "day");
               const displayText = isToday ? "Today" : cellDate.date().toString();
 
               const forecastIdx = dailyForecasts.findIndex((f) =>
-                moment(f.time).isSame(cellDate, "day")
+                moment.utc(f.time).isSame(cellDate, "day")
               );
               const forecast = forecastIdx >= 0 ? dailyForecasts[forecastIdx] : null;
               const high = forecast?.temperature_2m_max ?? null;
@@ -192,7 +201,7 @@ export const Calendar: React.FC<CalendarProps> = ({
   if (layout === 'strip') {
     return (
       <Box className={`${styles.strip} ${profile}`} ref={stripRef} onScroll={handleStripScroll} role="group" aria-label="Select a day">
-        {dailyForecasts.map((f) => renderDay(moment(f.time)))}
+        {dailyForecasts.map((f) => renderDay(moment.utc(f.time)))}
       </Box>
     );
   }
@@ -212,7 +221,7 @@ export const Calendar: React.FC<CalendarProps> = ({
             ‹
           </Button>
         )}
-        <span aria-live="polite">{moment(shownMonth + '-01').format("MMMM YYYY")}</span>
+        <span aria-live="polite">{moment.utc(shownMonth + '-01').format("MMMM YYYY")}</span>
         {monthView && (
           <Button
             size="small"

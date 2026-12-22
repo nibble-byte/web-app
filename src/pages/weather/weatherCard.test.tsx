@@ -112,6 +112,31 @@ describe('WeatherCard', () => {
     expect(screen.queryByText('NOW')).not.toBeInTheDocument()
   })
 
+  it('uses New York local readings and jumps to its date after midnight', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-22T05:30:00Z'))
+    const onSelectDate = vi.fn()
+    const hourly = {
+      ...hourlyFor('2026-12-22'),
+      time: ['2026-12-21T23:00', '2026-12-22T00:00', '2026-12-22T01:00'],
+      temperature_2m: [40, 50, 60],
+    }
+    const { unmount } = renderWithProviders(
+      <WeatherCard forecastData={forecast({ time: '2026-12-21' })}
+        hourlyData={hourly} timeZone={{ name: 'America/New_York' }}
+        onClose={onClose} onSelectDate={onSelectDate} />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
+    expect(onSelectDate).toHaveBeenCalledWith('2026-12-22')
+    unmount()
+    renderWithProviders(<WeatherCard forecastData={forecast({ time: '2026-12-22' })}
+      hourlyData={hourly} timeZone={{ name: 'America/New_York' }}
+      onClose={onClose} onSelectDate={onSelectDate} />)
+    expect(screen.getByText('TODAY’S CONDITIONS')).toBeInTheDocument()
+    expect(screen.getByText('NOW')).toBeInTheDocument()
+    expect(metric('TEMPERATURE')).toHaveTextContent('55°F')
+  })
+
   describe('today', () => {
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ['Date'] })

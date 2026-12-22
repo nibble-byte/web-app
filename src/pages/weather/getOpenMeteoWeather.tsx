@@ -1,4 +1,5 @@
 import { IncompleteForecastError } from './parseForecast'
+import { locationToday, readWeatherTimeZone, WeatherTimeZone } from './weatherTime'
 
 interface LocationKey {
   latitude: number
@@ -26,7 +27,7 @@ const getNormalizedDate = (
   ms: number = 0
 ): Date => {
   const result = new Date(base)
-  result.setUTCDate(result.getDate() + offset)
+  result.setUTCDate(result.getUTCDate() + offset)
   result.setUTCHours(hours, minutes, seconds, ms)
 
   return result
@@ -75,6 +76,7 @@ export interface MergedWeather {
   daily: WeatherTable
   hourly: WeatherTable
   issues: WeatherIssue[]
+  timeZone?: WeatherTimeZone
 }
 
 // Thrown when no source could be fetched and nothing usable is available.
@@ -149,17 +151,6 @@ const toRows = (table: WeatherTable | null): Map<string, Row> => {
     rows.set(time, row)
   })
   return rows
-}
-
-// Date (YYYY-MM-DD) at the requested location, from the API's own UTC offset when it provides one.
-const locationToday = (forecast: unknown): string => {
-  const offset = isRecord(forecast) ? forecast.utc_offset_seconds : undefined
-  if (typeof offset === 'number' && Number.isFinite(offset)) {
-    return new Date(Date.now() + offset * 1000).toISOString().slice(0, 10)
-  }
-  const now = new Date()
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
 // Merges by timestamp. Timestamps are location-local strings, so they are compared as text and never converted through Date.
@@ -256,6 +247,7 @@ export const getOpenMeteoHistory = async ({
 }: LocationKey & { startDate: string; endDate: string }): Promise<{
   daily: WeatherTable | null
   hourly: WeatherTable | null
+  timeZone?: WeatherTimeZone
 }> => {
   const url =
     'https://archive-api.open-meteo.com/v1/archive?' +
@@ -274,6 +266,7 @@ export const getOpenMeteoHistory = async ({
   return {
     daily: readTable(payload, 'daily'),
     hourly: readTable(payload, 'hourly'),
+    timeZone: readWeatherTimeZone(payload),
   }
 }
 
@@ -338,13 +331,15 @@ const getOpenMeteoWeather = async (
       return
     }
 
-    const locationDate = locationToday(forecast ?? historical)
+    const timeZone = readWeatherTimeZone(forecast) ?? readWeatherTimeZone(historical)
+    const locationDate = locationToday(timeZone)
     const hourly = mergeTables(historicalHourly, forecastHourly, locationDate)
     const aqi = airQuality
     if (aqi) hourly.us_aqi = hourly.time.map((time) => aqi.get(time) ?? null)
     return {
       daily: mergeTables(historicalDaily, forecastDaily, locationDate),
       hourly,
+      timeZone,
       issues: sources.flatMap((source) => issues[source] ?? []),
     }
   }
