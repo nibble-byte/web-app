@@ -41,6 +41,19 @@ describe('Calendar', () => {
     vi.useRealTimers()
   })
 
+  it('marks Today and opens the month in the searched location', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2027-01-01T05:30:00Z'))
+    render(<Calendar dailyForecasts={[
+      day(0, { time: '2026-12-31' }),
+      day(1, { time: '2027-01-01' }),
+    ]} selectedForecastIndex={null} setSelectedForecastIndex={vi.fn()}
+      timeZone={{ name: 'America/New_York' }} />)
+    expect(screen.getByText('January 2027')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Friday, January 1,/ })).toHaveTextContent('Today')
+    expect(screen.getByRole('button', { name: /Thursday, December 31,/ })).not.toHaveTextContent('Today')
+  })
+
   it('describes complete days with their high and rain chance', () => {
     renderCalendar([day(0)])
     expect(

@@ -2,6 +2,7 @@ import React, { useEffect, useState, useLayoutEffect, useRef, useMemo, useCallba
 import { createPortal } from 'react-dom';
 import { Box, Button, Checkbox, FormControlLabel, Menu, MenuItem, Typography } from '@mui/material';
 import moment from 'moment';
+import { locationWallTime, type WeatherTimeZone } from './weatherTime';
 import styles from './weatherCard.module.css';
 import { useTimelineDrag } from './useTimelineDrag';
 import { weatherCodeIcons } from './weatherCodeMapping';
@@ -21,6 +22,7 @@ import { DailyForecast, HourlyForecast } from './parseForecast';
 interface WeatherCardProps {
     forecastData: DailyForecast;
     hourlyData: HourlyForecast;
+    timeZone?: WeatherTimeZone;
     onClose: () => void;
     // Day picker rendered at the top of the card.
     dayPicker?: React.ReactNode;
@@ -105,7 +107,7 @@ export const interpolateAt = (points: HourlyPoint[], at: number): HourlyPoint | 
     const b = points[after];
     const a = points[Math.max(0, after - (b.ts === at ? 0 : 1))];
     const ratio = b.ts === a.ts ? 0 : (at - a.ts) / (b.ts - a.ts);
-    const result: HourlyPoint = { timestamp: '', ts: at, time: moment(at).format('h:mm A') };
+    const result: HourlyPoint = { timestamp: '', ts: at, time: moment.utc(at).format('h:mm A') };
     for (const { field } of MEASURES) {
         const x = readingOf(a, field);
         const y = readingOf(b, field);
@@ -120,7 +122,7 @@ const degrees = (value: number | null) =>
     value === null ? <Unavailable /> : <>{Math.round(value)}°</>;
 
 const clockTime = (value: string | null) =>
-    value === null ? <Unavailable /> : <>{moment(value).format('h:mm')} <small>{moment(value).format('A')}</small></>;
+    value === null ? <Unavailable /> : <>{moment.utc(value).format('h:mm')} <small>{moment.utc(value).format('A')}</small></>;
 
 const WeatherCard: React.FC<WeatherCardProps> = ({
     forecastData: {
@@ -134,6 +136,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         sunset,
     },
     hourlyData,
+    timeZone,
     onClose,
     dayPicker,
     onSelectDate,
@@ -145,22 +148,32 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const expectedScrollLeft = useRef<number | null>(null);
     const settledTime = useRef<number | null>(null);
     const lastLayoutDate = useRef<string | null>(null);
+    const lastLayoutZone = useRef<string | number | null>(null);
+    const followingNow = useRef(false);
     // Date last chosen by scrolling the chart; the chart must not re-center on it.
     const scrollSelectedDate = useRef<string | null>(null);
     const theme = useTheme();
     const mobile = useMediaQuery('(max-width:680px)');
-    const dayName = moment(time).format('dddd');
-    const fullDate = moment(time).format('LL');
+    const dayName = moment.utc(time).format('dddd');
+    const fullDate = moment.utc(time).format('LL');
     const iconClass = (weathercode !== null && weatherCodeIcons[weathercode]) || 'wi-na';
-    const selectedDate = moment(time).format('YYYY-MM-DD');
-    const today = moment().format('YYYY-MM-DD');
+    const selectedDate = moment.utc(time).format('YYYY-MM-DD');
+    const [nowInstant, setNowInstant] = useState(() => Date.now());
+    useEffect(() => {
+        const timer = setInterval(() => setNowInstant(Date.now()), 60000);
+        return () => clearInterval(timer);
+    }, []);
+    // Both hourly points and the current location wall time use the same axis.
+    const nowMs = +locationWallTime(nowInstant, timeZone);
+    const zoneKey = timeZone?.name ?? timeZone?.offsetSeconds ?? null;
+    const today = moment.utc(nowMs).format('YYYY-MM-DD');
     const isTodaySelected = selectedDate === today;
 
     // Every loaded hourly point, so the chart can scroll across days.
     const allHourly: HourlyPoint[] = useMemo(() => hourlyData.time.map((hourTime, index) => ({
         timestamp: hourTime,
-        ts: moment(hourTime).valueOf(),
-        time: moment(hourTime).format('h:mm A'),
+        ts: moment.utc(hourTime).valueOf(),
+        time: moment.utc(hourTime).format('h:mm A'),
         temperature: hourlyData.temperature_2m[index],
         precipitation: hourlyData.precipitation[index] ?? null,
         rainChance: hourlyData.precipitation_probability[index] ?? null,
@@ -175,12 +188,6 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const hasHourly = allHourly.some((point) => point.timestamp.slice(0, 10) === selectedDate);
     const [viewportWidth, setViewportWidth] = useState(0);
     const chartHeight = mobile ? COMPACT_CHART_HEIGHT : CHART_HEIGHT;
-    // The current moment, refreshed every minute, drawn at its exact position between hours.
-    const [nowMs, setNowMs] = useState(() => Date.now());
-    useEffect(() => {
-        const timer = setInterval(() => setNowMs(Date.now()), 60000);
-        return () => clearInterval(timer);
-    }, []);
     const firstTs = allHourly[0]?.ts ?? 0;
     const lastTs = allHourly[allHourly.length - 1]?.ts ?? 0;
     const duration = lastTs - firstTs;
@@ -245,7 +252,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     }, [duration, firstTs, plotWidth]);
 
     const selectDateAt = useCallback((ts: number) => {
-        const date = moment(ts).format('YYYY-MM-DD');
+        const date = moment.utc(ts).format('YYYY-MM-DD');
         if (onSelectDate && date !== selectedDate) {
             scrollSelectedDate.current = date;
             onSelectDate(date);
@@ -261,6 +268,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
             const ts = snapToNearbyHour(allHourly, at);
             if (ts !== at) positionAt(el, ts);
             settledTime.current = ts;
+            followingNow.current = false;
             setCenterTs(ts);
             selectDateAt(ts);
         }, SCROLL_SETTLE_MS);
@@ -297,11 +305,13 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         if (!el || !viewportWidth) return;
         const changedDay = lastLayoutDate.current !== selectedDate;
         lastLayoutDate.current = selectedDate;
+        const changedZone = lastLayoutZone.current !== zoneKey;
+        lastLayoutZone.current = zoneKey;
         const selectedByScroll = scrollSelectedDate.current === selectedDate;
         scrollSelectedDate.current = null;
         const previous = settledTime.current;
         const keepCenter = previous !== null && previous >= firstTs && previous <= lastTs &&
-            (!changedDay || selectedByScroll);
+            (!changedDay || selectedByScroll) && !(changedZone && followingNow.current);
         if (changedDay && selectedByScroll && keepCenter) return;
         if (!changedDay && isDraggingOrCoasting()) return;
 
@@ -311,8 +321,11 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         if (target === undefined) return;
         settledTime.current = target;
         positionAt(el, target);
-        if (!keepCenter) setCenterTs(isTodaySelected && isNowAvailable ? null : target);
-    }, [cancelSettle, dayTarget, firstTs, hasHourly, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable, isDraggingOrCoasting, stopDrag]);
+        if (!keepCenter) {
+            followingNow.current = isTodaySelected && isNowAvailable;
+            setCenterTs(followingNow.current ? null : target);
+        }
+    }, [cancelSettle, dayTarget, firstTs, hasHourly, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable, isDraggingOrCoasting, stopDrag, zoneKey]);
 
     useLayoutEffect(() => {
         if (scrollRef.current) updateNowMarker(scrollRef.current);
@@ -323,6 +336,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         stopDrag();
         cancelSettle();
         settledTime.current = nowMs;
+        followingNow.current = true;
         setCenterTs(null);
         if (scrollRef.current) {
             positionAt(scrollRef.current, nowMs);
@@ -364,7 +378,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                 </Box>
                 <Box className={styles.temperature}>
                     <Box>
-                        <Typography className={styles.metricLabel}>{currentPoint ? (centerPoint ? moment(currentPoint.ts).format('ddd h:mm A') : 'NOW') : 'DAILY HIGH'}</Typography>
+                        <Typography className={styles.metricLabel}>{currentPoint ? (centerPoint ? moment.utc(currentPoint.ts).format('ddd h:mm A') : 'NOW') : 'DAILY HIGH'}</Typography>
                         <Typography className={styles.temperatureValue}>
                             {degrees(headlineTemperature)}
                         </Typography>
@@ -445,10 +459,10 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                                 <LineChart width={viewportWidth > 0 ? chartWidth : Math.max(plotWidth, HOUR_WIDTH)} height={chartHeight} data={allHourly}
                                     margin={{ top: 5, bottom: 5, left: duration > 0 ? inset : 0, right: duration > 0 ? inset : 0 }}>
                                     <CartesianGrid strokeDasharray="3 3" stroke={theme.palette.divider} />
-                                    <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow height={30} ticks={allHourly.filter((_, index) => index % 2 === 0).map((point) => point.ts)} tickFormatter={(value) => moment(value).format('h A')} tick={{ fill: theme.palette.text.secondary, fontSize: 11 }} />
+                                    <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow height={30} ticks={allHourly.filter((_, index) => index % 2 === 0).map((point) => point.ts)} tickFormatter={(value) => moment.utc(value).format('h A')} tick={{ fill: theme.palette.text.secondary, fontSize: 11 }} />
                                     {yAxes}
                                     {allHourly.filter((point) => point.timestamp.slice(11, 13) === '00').map((point) => (
-                                        <ReferenceLine yAxisId="temp" key={point.timestamp} x={point.ts} stroke={theme.palette.divider} label={{ value: moment(point.timestamp).format('ddd M/D'), position: 'insideTopLeft', fontSize: 11, fill: theme.palette.text.secondary }} />
+                                        <ReferenceLine yAxisId="temp" key={point.timestamp} x={point.ts} stroke={theme.palette.divider} label={{ value: moment.utc(point.timestamp).format('ddd M/D'), position: 'insideTopLeft', fontSize: 11, fill: theme.palette.text.secondary }} />
                                     ))}
                                     {nowPoint && (
                                         <ReferenceLine className={styles.onChartNow} yAxisId="temp" x={nowMs} stroke="#d32f2f" strokeWidth={2} strokeDasharray="4 3" label={{ value: 'Now', position: 'insideTopRight', fontSize: 11, fontWeight: 700, fill: '#d32f2f' }} />

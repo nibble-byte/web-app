@@ -4,6 +4,7 @@ import { Box, Typography, Button, useTheme, TextField } from '@mui/material';
 import WeatherCard from './weatherCard';
 import getOpenMeteoWeather, { getOpenMeteoHistory } from './getOpenMeteoWeather';
 import moment from 'moment';
+import { locationToday } from './weatherTime';
 import Calendar from './calendar';
 import styles from './weather.module.css';
 import { IncompleteForecastError, ParsedForecast, mergeForecasts, parseForecast } from './parseForecast';
@@ -140,7 +141,7 @@ const Weather: React.FC = () => {
   const loadEarlierDays = async () => {
     const first = weatherData?.dailyForecasts[0]?.time;
     if (!weatherData || !first || !userLocation || loadingEarlier.current || !canLoadEarlier) return;
-    const limit = moment().subtract(MAX_HISTORY_DAYS, 'days').format('YYYY-MM-DD');
+    const limit = moment.utc(locationToday(weatherData.timeZone)).subtract(MAX_HISTORY_DAYS, 'days').format('YYYY-MM-DD');
     if (first <= limit) {
       setCanLoadEarlier(false);
       return;
@@ -150,8 +151,8 @@ const Weather: React.FC = () => {
     try {
       const history = await getOpenMeteoHistory({
         ...userLocation,
-        startDate: moment(first).subtract(HISTORY_PAGE_DAYS, 'days').format('YYYY-MM-DD'),
-        endDate: moment(first).subtract(1, 'days').format('YYYY-MM-DD'),
+        startDate: moment.utc(first).subtract(HISTORY_PAGE_DAYS, 'days').format('YYYY-MM-DD'),
+        endDate: moment.utc(first).subtract(1, 'days').format('YYYY-MM-DD'),
       });
       if (requestId !== latestRequest.current) return;
       const parsed = parseForecast(history);
@@ -171,8 +172,8 @@ const Weather: React.FC = () => {
     const first = weatherData?.dailyForecasts[0]?.time.slice(0, 10);
     const monthStart = `${month}-01`;
     if (!first || !userLocation || loadingEarlier.current || first <= monthStart) return;
-    const monthEnd = moment(monthStart).endOf('month').format('YYYY-MM-DD');
-    const dayBeforeFirst = moment(first).subtract(1, 'days').format('YYYY-MM-DD');
+    const monthEnd = moment.utc(monthStart).endOf('month').format('YYYY-MM-DD');
+    const dayBeforeFirst = moment.utc(first).subtract(1, 'days').format('YYYY-MM-DD');
     const requestId = latestRequest.current;
     loadingEarlier.current = true;
     try {
@@ -274,6 +275,7 @@ const Weather: React.FC = () => {
               <WeatherCard
                 forecastData={selectedForecast}
                 hourlyData={weatherData.hourly}
+                timeZone={weatherData.timeZone}
                 onClose={() => setSelectedForecastIndex(null)}
                 onSelectDate={(date) => {
                   const index = dailyForecasts.findIndex((day) => day.time.slice(0, 10) === date);
@@ -284,6 +286,7 @@ const Weather: React.FC = () => {
                     layout="strip"
                     onReachStart={canLoadEarlier ? loadEarlierDays : undefined}
                     dailyForecasts={dailyForecasts}
+                    timeZone={weatherData?.timeZone}
                     selectedForecastIndex={selectedForecastIndex}
                     setSelectedForecastIndex={setSelectedForecastIndex}
                   />
@@ -302,6 +305,7 @@ const Weather: React.FC = () => {
               <Calendar
                 onLoadMonth={loadMonth}
                 dailyForecasts={dailyForecasts}
+                timeZone={weatherData?.timeZone}
                 selectedForecastIndex={selectedForecastIndex}
                 setSelectedForecastIndex={setSelectedForecastIndex}
               />
