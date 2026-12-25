@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import WeatherCard, { interpolateAt, SCROLL_SETTLE_MS } from './weatherCard'
+import { AQI_BANDS } from './aqiColors'
 import {
   DailyForecast,
   EXTRA_HOURLY_FIELDS,
@@ -275,6 +276,25 @@ describe('WeatherCard', () => {
       expect(screen.queryByRole('button', { name: 'Choose lines' })).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Choose summary stats' })).not.toBeInTheDocument()
       expect(document.querySelectorAll('.recharts-yAxis')).toHaveLength(0)
+    })
+
+    it('paints rising and falling AQI with a gradient in chart coordinates and labels all bands', () => {
+      const hourly = hourlyFor('2026-03-10')
+      hourly.extra.us_aqi = [0, 350, 0]
+      renderCard(forecast(), hourly)
+      const aqi = screen.getByRole('region', { name: /hourly air quality/i })
+      const gradient = aqi.querySelector('linearGradient')!
+      const line = aqi.querySelector('.recharts-line-curve')!
+      expect(line).toHaveAttribute('stroke', `url(#${gradient.id})`)
+      expect(gradient).toHaveAttribute('gradientUnits', 'userSpaceOnUse')
+      const vertices = [...line.getAttribute('d')!.matchAll(/[ML]([\d.]+),([\d.]+)/g)]
+      expect(Number(gradient.getAttribute('y1'))).toBeCloseTo(Number(vertices[0][2]))
+      expect(Number(gradient.getAttribute('y2'))).toBeCloseTo(Number(vertices[1][2]))
+      expect(Number(vertices[2][2])).toBeCloseTo(Number(vertices[0][2]))
+      const colors = new Set([...gradient.querySelectorAll('stop')].map(stop => stop.getAttribute('stop-color')))
+      expect(colors).toEqual(new Set(AQI_BANDS.map(band => band.light)))
+      expect(within(screen.getByRole('list', { name: 'US AQI color scale' })).getAllByRole('listitem')).toHaveLength(6)
+      expect(screen.getByRole('region', { name: /hourly temperature/i }).querySelector('linearGradient')).toBeNull()
     })
 
     it('keeps a missing hourly metric visible and fills it when progressive data arrives', () => {
@@ -614,6 +634,8 @@ describe('WeatherCard', () => {
         const dot = stage.querySelector('[data-aqi-cursor]')!
         const nowDot = stage.querySelector('circle[cx="3"]')!
         const nowY = nowDot.getAttribute('cy')
+        const nowColor = nowDot.getAttribute('fill')
+        expect(nowColor).toBe(AQI_BANDS[2].light)
         const curve = aqi.querySelector('.recharts-line-curve')!
         // Compare the overlay's y coordinates with the actual SVG line, rather than
         // duplicating the chart's scaling formula in these assertions.
@@ -630,10 +652,13 @@ describe('WeatherCard', () => {
         scrollTo(0)
         expect(dot).toHaveAttribute('visibility', 'visible')
         expect(Number(dot.getAttribute('cy'))).toBeCloseTo(yAt(0), 2)
+        expect(dot).toHaveAttribute('fill', AQI_BANDS[0].light)
         scrollTo(35 * 44 + 22)
         expect(Number(dot.getAttribute('cy'))).toBeCloseTo((yAt(35) + yAt(36)) / 2, 2)
+        expect(dot).toHaveAttribute('fill', AQI_BANDS[3].light)
         expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent('125')
         expect(nowDot).toHaveAttribute('cy', nowY!)
+        expect(nowDot).toHaveAttribute('fill', nowColor!)
 
         // A missing hourly value is a gap in the curve; do not display a phantom dot.
         scrollTo(36 * 44 + 22)
