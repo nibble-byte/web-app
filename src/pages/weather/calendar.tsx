@@ -96,8 +96,14 @@ export const Calendar: React.FC<CalendarProps> = ({
   // Keep the selected day visible when the strip is scrolled.
   useEffect(() => {
     if (layout !== 'strip') return;
-    const selected = stripRef.current?.querySelector('[aria-pressed="true"]');
-    selected?.scrollIntoView?.({ inline: 'center', block: 'nearest' });
+    const strip = stripRef.current;
+    const selected = strip?.querySelector('[aria-pressed="true"]');
+    if (!strip || !selected) return;
+    // Scroll only the day strip. scrollIntoView would also move the page back to
+    // the calendar when a graph further down selects a different date.
+    const stripBounds = strip.getBoundingClientRect();
+    const dayBounds = selected.getBoundingClientRect();
+    strip.scrollLeft += dayBounds.left - stripBounds.left - (strip.clientWidth - dayBounds.width) / 2;
   }, [layout, selectedForecastIndex]);
 
   // Month view: five weeks (six if the month needs them) holding every day of the month. The

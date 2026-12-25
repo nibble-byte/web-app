@@ -1,4 +1,4 @@
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import WeatherCard, { interpolateAt, SCROLL_SETTLE_MS } from './weatherCard'
 import {
@@ -69,8 +69,10 @@ describe('WeatherCard', () => {
     expect(metric('RAIN CHANCE')).toHaveTextContent('20%')
     expect(metric('SUNRISE')).toHaveTextContent('6:30 AM')
     expect(metric('SUNSET')).toHaveTextContent('6:45 PM')
-    // Precipitation is charted by default but this card has no hourly or daily total.
-    expect(screen.getByLabelText('Unavailable')).toBe(metric('PRECIPITATION').querySelector('[aria-label=Unavailable]'))
+    // Missing measurements remain visible as placeholders.
+    expect(within(metric('PRECIPITATION')).getByLabelText('Unavailable')).toBeInTheDocument()
+    expect(within(metric('HUMIDITY')).getByLabelText('Unavailable')).toBeInTheDocument()
+    expect(within(metric('AIR QUALITY (US AQI)')).getByLabelText('Unavailable')).toBeInTheDocument()
   })
 
   it('shows placeholders instead of zeros or invalid values for missing measurements', () => {
@@ -246,85 +248,50 @@ describe('WeatherCard', () => {
     })
   })
 
-  describe('lines menu', () => {
-    const lineCount = () => document.querySelectorAll('.recharts-line').length
-
-    it('lets users turn each line on and off', async () => {
-      const user = userEvent.setup()
-      renderCard(forecast(), hourlyFor('2026-03-10'))
-      expect(lineCount()).toBe(4)
-
-      await user.click(screen.getByRole('button', { name: 'Choose lines' }))
-      const rain = screen.getByRole('menuitem', { name: 'Rain chance' })
-      await user.click(rain)
-      expect(
-        screen.getByRole('checkbox', { name: 'Rain chance' })
-      ).not.toBeChecked()
-      expect(
-        screen.getByRole('checkbox', { name: 'Temperature' })
-      ).toBeChecked()
-      expect(lineCount()).toBe(3)
-
-      await user.click(rain)
-      expect(
-        screen.getByRole('checkbox', { name: 'Rain chance' })
-      ).toBeChecked()
-      expect(lineCount()).toBe(4)
+  describe('grouped metrics', () => {
+    it('always shows every metric in its category and dedicates one chart to each hourly metric', () => {
+      const hourly = hourlyFor('2026-03-10')
+      hourly.extra.relativehumidity_2m = [65, 70, 75]
+      hourly.extra.us_aqi = [25, 30, 35]
+      renderCard(forecast(), hourly)
+      const groups = [
+        ['Temperature & moisture', ['TEMPERATURE', 'DEW POINT', 'HUMIDITY']],
+        ['Precipitation', ['RAIN CHANCE', 'PRECIPITATION', 'SNOWFALL']],
+        ['Wind', ['WIND', 'WIND GUSTS', 'WIND DIRECTION']],
+        ['Sky & daylight', ['CLOUD COVER', 'SOLAR RADIATION', 'VISIBILITY', 'SUNRISE', 'SUNSET']],
+        ['Atmosphere & air quality', ['PRESSURE', 'AIR QUALITY (US AQI)']],
+      ] as const
+      for (const [name, labels] of groups) {
+        const group = screen.getByRole('region', { name })
+        for (const label of labels) {
+          expect(within(group).getByText(label)).toBeInTheDocument()
+        }
+      }
+      const timelines = screen.getAllByRole('region', { name: /^Hourly .*scroll to change day$/ })
+      expect(timelines).toHaveLength(14)
+      for (const timeline of timelines) {
+        expect(timeline.querySelectorAll('.recharts-line')).toHaveLength(1)
+      }
+      expect(screen.queryByRole('button', { name: 'Choose lines' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Choose summary stats' })).not.toBeInTheDocument()
+      expect(document.querySelectorAll('.recharts-yAxis')).toHaveLength(0)
     })
 
-    it('offers every other hourly measure, off by default', async () => {
-      const user = userEvent.setup()
-      renderCard(forecast(), hourlyFor('2026-03-10'))
-      await user.click(screen.getByRole('button', { name: 'Choose lines' }))
-      expect(screen.getAllByRole('checkbox')).toHaveLength(14)
-      const humidity = screen.getByRole('checkbox', { name: 'Humidity' })
-      expect(humidity).not.toBeChecked()
-      await user.click(screen.getByRole('menuitem', { name: 'Humidity' }))
-      expect(humidity).toBeChecked()
-      expect(lineCount()).toBe(5)
-    })
-
-    it('shares checked metrics and visibility between Lines and Stats in both directions', async () => {
-      const user = userEvent.setup()
-      renderCard(forecast(), hourlyFor('2026-03-10'))
-      const openLines = () => user.click(screen.getByRole('button', { name: 'Choose lines' }))
-      const openStats = () => user.click(screen.getByRole('button', { name: 'Choose summary stats' }))
-      const closeMenu = () => user.keyboard('{Escape}')
-
-      expect(metric('PRECIPITATION')).toBeInTheDocument()
-      expect(screen.queryByText('HUMIDITY')).not.toBeInTheDocument()
-
-      await openLines()
-      await user.click(screen.getByRole('menuitem', { name: 'Humidity' }))
-      expect(metric('HUMIDITY')).toBeInTheDocument()
-      expect(lineCount()).toBe(5)
-
-      await closeMenu()
-      await openStats()
-      expect(screen.getByRole('checkbox', { name: 'Humidity' })).toBeChecked()
-      await user.click(screen.getByRole('menuitem', { name: 'Humidity' }))
-      expect(screen.queryByText('HUMIDITY')).not.toBeInTheDocument()
-      expect(lineCount()).toBe(4)
-      await user.click(screen.getByRole('menuitem', { name: 'Dew point' }))
-      expect(metric('DEW POINT')).toBeInTheDocument()
-      expect(lineCount()).toBe(5)
-
-      await closeMenu()
-      await openLines()
-      expect(screen.getByRole('checkbox', { name: 'Humidity' })).not.toBeChecked()
-      expect(screen.getByRole('checkbox', { name: 'Dew point' })).toBeChecked()
-      await user.click(screen.getByRole('menuitem', { name: 'Dew point' }))
-      expect(screen.queryByText('DEW POINT')).not.toBeInTheDocument()
-      expect(lineCount()).toBe(4)
-
-      await closeMenu()
-      expect(metric('SUNRISE')).toBeInTheDocument()
-      expect(metric('SUNSET')).toBeInTheDocument()
-    })
-
-    it('has no visible y axes', () => {
-      renderCard(forecast(), hourlyFor('2026-03-10'))
-      expect(document.querySelectorAll('.recharts-yAxis').length).toBe(0)
+    it('keeps a missing hourly metric visible and fills it when progressive data arrives', () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(2026, 2, 10, 0, 30))
+      const hourly = hourlyFor('2026-03-10')
+      const { rerender } = render(<WeatherCard forecastData={forecast()} hourlyData={hourly} onClose={onClose} />)
+      const aqi = screen.getByRole('region', { name: /hourly air quality/i })
+      expect(aqi.parentElement?.parentElement).toHaveTextContent('No hourly readings')
+      expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent('—')
+      rerender(<WeatherCard forecastData={forecast()} hourlyData={{
+        ...hourly,
+        extra: { ...hourly.extra, us_aqi: [20, 40, 60] },
+      }} onClose={onClose} />)
+      expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent('30')
+      expect(screen.getByRole('region', { name: /hourly air quality/i })).toBe(aqi)
+      expect(aqi.parentElement?.parentElement).not.toHaveTextContent('No hourly readings')
     })
   })
 
@@ -371,9 +338,42 @@ describe('WeatherCard', () => {
         const region = screen.getByRole('region', {
           name: /hourly temperature/i,
         })
-        Object.defineProperty(region, 'clientWidth', { value: 400 })
+        screen.getAllByRole('region', { name: /^Hourly .*scroll to change day$/ }).forEach(chart =>
+          Object.defineProperty(chart, 'clientWidth', { value: 400 }))
         return region
       }
+
+      const allTimelines = () => screen.getAllByRole('region', { name: /^Hourly .*scroll to change day$/ })
+
+      it('synchronizes native horizontal scrolling from any graph, without feedback from followers', () => {
+        vi.useFakeTimers()
+        const onSelectDate = vi.fn()
+        renderScrollable(onSelectDate)
+        const regions = allTimelines()
+        const wind = screen.getByRole('region', { name: /^Hourly wind, /i })
+        wind.scrollLeft = 10 * 44 + 4
+        fireEvent.scroll(wind)
+        expect(regions.every(region => region.scrollLeft === 10 * 44 + 4)).toBe(true)
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
+        regions.filter(region => region !== wind).forEach(region => fireEvent.scroll(region))
+        expect(onSelectDate).not.toHaveBeenCalled()
+        act(() => vi.advanceTimersByTime(1))
+        expect(regions.every(region => region.scrollLeft === 10 * 44)).toBe(true)
+        expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
+        regions.forEach(region => fireEvent.scroll(region))
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
+        expect(onSelectDate).toHaveBeenCalledTimes(1)
+      })
+
+      it('jumps every graph back to the same local now position', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
+        const region = renderScrollable(vi.fn())
+        region.scrollLeft = 0
+        fireEvent.scroll(region)
+        fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
+        expect(allTimelines().every(chart => chart.scrollLeft === 25 * 44)).toBe(true)
+      })
 
       it('selects the previous day only after scrolling settles', () => {
         vi.useFakeTimers()
@@ -386,12 +386,14 @@ describe('WeatherCard', () => {
         expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
       })
 
-      it('scrolls forward in time on wheel up and back on wheel down', () => {
+      it('scrolls forward and back on shift-wheel and leaves ordinary vertical wheel alone', () => {
         const region = renderScrollable(vi.fn())
         region.scrollLeft = 500
-        fireEvent.wheel(region, { deltaY: -100 })
+        fireEvent.wheel(region, { deltaY: -100, shiftKey: true })
         expect(region.scrollLeft).toBe(600)
-        fireEvent.wheel(region, { deltaY: 300 })
+        fireEvent.wheel(region, { deltaY: 300, shiftKey: true })
+        expect(region.scrollLeft).toBe(300)
+        fireEvent.wheel(region, { deltaY: 100 })
         expect(region.scrollLeft).toBe(300)
       })
 
@@ -402,11 +404,14 @@ describe('WeatherCard', () => {
         expect(region.scrollLeft).toBe(500)
       })
 
-      const startDragTest = (onSelectDate = vi.fn(), pointerType = 'mouse') => {
+      const startDragTest = (onSelectDate = vi.fn(), pointerType = 'mouse', key = 'temp') => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
-        const region = renderScrollable(onSelectDate)
-        Object.defineProperty(region, 'scrollWidth', { value: 400 + 47 * 44 })
-        region.scrollLeft = 700
+        renderScrollable(onSelectDate)
+        allTimelines().forEach(chart => {
+          Object.defineProperty(chart, 'scrollWidth', { value: 400 + 47 * 44 })
+          chart.scrollLeft = 700
+        })
+        const region = allTimelines().find(chart => chart.dataset.weatherTimeline === key)!
         const surface = region.firstElementChild!
         const point = (type: string, x: number, time: number, y = 100) => {
           const event = new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 })
@@ -431,6 +436,7 @@ describe('WeatherCard', () => {
         expect(region.scrollLeft).toBe(700)
         point('pointermove', 140, 32)
         expect(region.scrollLeft).toBe(760)
+        expect(allTimelines().every(chart => chart.scrollLeft === 760)).toBe(true)
         expect(surface).toHaveAttribute('data-dragging', 'true')
         point('pointermove', 220, 48)
         expect(region.scrollLeft).toBe(680)
@@ -450,7 +456,7 @@ describe('WeatherCard', () => {
 
       it('coasts and slows after a touch swipe, then settles at the final time', () => {
         const onSelectDate = vi.fn()
-        const { region, point } = startDragTest(onSelectDate, 'touch')
+        const { region, point } = startDragTest(onSelectDate, 'touch', 'wind')
         point('pointerdown', 220, 0)
         point('pointermove', 180, 20)
         point('pointermove', 160, 40)
@@ -458,6 +464,8 @@ describe('WeatherCard', () => {
         point('pointerup', 160, 45)
         act(() => vi.advanceTimersByTime(96))
         const early = region.scrollLeft
+        expect(allTimelines().every(chart => chart.scrollLeft === early)).toBe(true)
+        expect(allTimelines().every(chart => chart.parentElement?.dataset.nowPinned === region.parentElement?.dataset.nowPinned)).toBe(true)
         expect(early).toBeGreaterThan(760)
         act(() => vi.advanceTimersByTime(96))
         expect(region.scrollLeft - early).toBeGreaterThan(0)
@@ -561,8 +569,8 @@ describe('WeatherCard', () => {
         const nowAtRest = dot('3')
         const y = cursorAtRest.getAttribute('cy')
         expect(nowAtRest).toHaveAttribute('cy', y!)
-        expect(stage.querySelectorAll('circle[cx="50%"]')).toHaveLength(3)
-        expect(stage.querySelectorAll('circle[cx="3"]')).toHaveLength(3)
+        expect(stage.querySelectorAll('circle[cx="50%"]')).toHaveLength(1)
+        expect(stage.querySelectorAll('circle[cx="3"]')).toHaveLength(1)
 
         region.scrollLeft = 36 * 44
         fireEvent.scroll(region)

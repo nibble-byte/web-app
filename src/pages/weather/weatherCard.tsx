@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Box, Button, Checkbox, FormControlLabel, Menu, MenuItem, Typography } from '@mui/material';
+import { Box, Button, Typography } from '@mui/material';
 import moment from 'moment';
 import { locationWallTime, type WeatherTimeZone } from './weatherTime';
 import styles from './weatherCard.module.css';
@@ -59,17 +59,16 @@ type Measure = {
     domain: [number | string, number | string | ((max: number) => number)];
     // Converts the API value to the displayed unit.
     scale?: number;
-    defaultOn?: boolean;
     width?: number;
 };
 
 const atLeast = (floor: number, step: number) => (max: number) => Math.max(floor, Math.ceil(max / step) * step);
 
 const MEASURES: Measure[] = [
-    { key: 'temp', field: 'temperature', label: 'Temperature', unit: '°F', color: '#187a72', decimals: 1, domain: [0, 120], defaultOn: true, width: 3 },
-    { key: 'rain', field: 'rainChance', label: 'Rain chance', unit: '%', color: '#1976d2', decimals: 0, domain: [0, 100], defaultOn: true },
-    { key: 'precip', field: 'precipitation', label: 'Precipitation', unit: ' in', color: '#8e44ad', decimals: 2, domain: [0, atLeast(0.5, 0.1)], defaultOn: true },
-    { key: 'wind', field: 'wind', label: 'Wind', unit: ' km/h', color: '#ef8a17', decimals: 0, domain: [0, atLeast(20, 10)], defaultOn: true },
+    { key: 'temp', field: 'temperature', label: 'Temperature', unit: '°F', color: '#187a72', decimals: 1, domain: [0, 120], width: 3 },
+    { key: 'rain', field: 'rainChance', label: 'Rain chance', unit: '%', color: '#1976d2', decimals: 0, domain: [0, 100] },
+    { key: 'precip', field: 'precipitation', label: 'Precipitation', unit: ' in', color: '#8e44ad', decimals: 2, domain: [0, atLeast(0.5, 0.1)] },
+    { key: 'wind', field: 'wind', label: 'Wind', unit: ' km/h', color: '#ef8a17', decimals: 0, domain: [0, atLeast(20, 10)] },
     { key: 'humidity', field: 'relativehumidity_2m', label: 'Humidity', unit: '%', color: '#00acc1', decimals: 0, domain: [0, 100] },
     { key: 'dewpoint', field: 'dewpoint_2m', label: 'Dew point', unit: '°F', color: '#5c6bc0', decimals: 1, domain: [-20, 120] },
     { key: 'snow', field: 'snowfall', label: 'Snowfall', unit: ' in', color: '#90a4ae', decimals: 2, domain: [0, atLeast(0.5, 0.1)] },
@@ -81,9 +80,16 @@ const MEASURES: Measure[] = [
     { key: 'visibility', field: 'visibility', label: 'Visibility', unit: ' mi', color: '#43a047', decimals: 1, domain: [0, atLeast(5, 5)], scale: 1 / 1609.344 },
     { key: 'aqi', field: 'us_aqi', label: 'Air quality (US AQI)', unit: '', color: '#e91e63', decimals: 0, domain: [0, atLeast(100, 50)] },
 ];
-const DEFAULT_VISIBLE = Object.fromEntries(MEASURES.map((measure) => [measure.key, !!measure.defaultOn])) as Record<MeasureKey, boolean>;
-const CHART_HEIGHT = 260;
-const COMPACT_CHART_HEIGHT = 150;
+// Group related readings, but give each metric its own independent value scale.
+const GROUPS: { title: string; keys: MeasureKey[]; daylight?: boolean }[] = [
+    { title: 'Temperature & moisture', keys: ['temp', 'dewpoint', 'humidity'] },
+    { title: 'Precipitation', keys: ['rain', 'precip', 'snow'] },
+    { title: 'Wind', keys: ['wind', 'gusts', 'windDir'] },
+    { title: 'Sky & daylight', keys: ['cloud', 'radiation', 'visibility'], daylight: true },
+    { title: 'Atmosphere & air quality', keys: ['pressure', 'aqi'] },
+];
+const CHART_HEIGHT = 155;
+const COMPACT_CHART_HEIGHT = 125;
 // Room for the horizontal scrollbar so the vertical axis never overflows.
 const SCROLLBAR_ALLOWANCE = 16;
 
@@ -141,11 +147,12 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     dayPicker,
     onSelectDate,
 }) => {
-    const scrollRef = useRef<HTMLDivElement>(null);
-    const stageRef = useRef<HTMLDivElement>(null);
-    const [markerOverlay, setMarkerOverlay] = useState<SVGSVGElement | null>(null);
+    const timelinesRef = useRef<HTMLDivElement>(null);
+    const getRegions = useCallback(() => Array.from(
+        timelinesRef.current?.querySelectorAll<HTMLDivElement>('[data-weather-timeline]') ?? []
+    ), []);
     const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const expectedScrollLeft = useRef<number | null>(null);
+    const expectedScrollLeft = useRef(new WeakMap<HTMLDivElement, number>());
     const settledTime = useRef<number | null>(null);
     const lastLayoutDate = useRef<string | null>(null);
     const lastLayoutZone = useRef<string | number | null>(null);
@@ -199,23 +206,8 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const nowPoint = interpolateAt(allHourly, nowMs);
     const nowX = inset + (duration > 0 ? (nowMs - firstTs) / duration * plotWidth : 0);
     const [centerTs, setCenterTs] = useState<number | null>(null);
-    const [statMenuAnchor, setStatMenuAnchor] = useState<HTMLElement | null>(null);
-    const [visibleMeasures, setVisibleMeasures] = useState<Record<MeasureKey, boolean>>(DEFAULT_VISIBLE);
-    const [lineMenuAnchor, setLineMenuAnchor] = useState<HTMLElement | null>(null);
-    const toggleMeasure = (key: MeasureKey) => setVisibleMeasures((current) => ({ ...current, [key]: !current[key] }));
-    const shownMeasures = MEASURES.filter((measure) => visibleMeasures[measure.key]);
-
-    // Each line gets its own hidden y scale so very different units stay readable together.
-    const yAxes = MEASURES.map((measure) => (
-        <YAxis key={measure.key} yAxisId={measure.key} domain={measure.domain as [number, number]} hide />
-    ));
-    const chartLines = () =>
-        shownMeasures.map((measure) => (
-            <Line key={measure.key} yAxisId={measure.key} type="monotone" dataKey={measure.field} stroke={measure.color} strokeWidth={measure.width ?? 2} dot={false} isAnimationActive={false} />
-        ));
-
     useLayoutEffect(() => {
-        const el = scrollRef.current;
+        const el = getRegions()[0];
         if (!el) return;
         const measure = () => setViewportWidth(el.clientWidth);
         measure();
@@ -223,7 +215,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         const observer = new ResizeObserver(measure);
         observer.observe(el);
         return () => observer.disconnect();
-    }, [hasHourly]);
+    }, [hasHourly, getRegions]);
 
     const cancelSettle = useCallback(() => {
         if (settleTimer.current !== null) clearTimeout(settleTimer.current);
@@ -234,7 +226,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     // The real marker scrolls with the plot. Only toggle a fixed left marker when it leaves
     // the viewport; never move a clamped SVG line or update React state on a scroll event.
     const updateNowMarker = useCallback((el: HTMLDivElement) => {
-        const stage = stageRef.current;
+        const stage = el.parentElement;
         if (!stage) return;
         const markerInRange = nowMs >= firstTs && nowMs <= lastTs;
         const viewportX = nowX - el.scrollLeft;
@@ -243,13 +235,32 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         if (stage.dataset.nowPinned !== next) stage.dataset.nowPinned = next;
     }, [firstTs, lastTs, nowMs, nowX]);
 
-    const positionAt = useCallback((el: HTMLDivElement, ts: number) => {
-        const left = duration > 0 ? Math.max(0, Math.min(plotWidth, (ts - firstTs) / duration * plotWidth)) : 0;
-        if (Math.abs(el.scrollLeft - left) > 0.5) {
-            el.scrollLeft = left;
-            expectedScrollLeft.current = el.scrollLeft;
+    // Keep positionAt stable across minute ticks, so updating Now never cancels
+    // an in-progress native scroll or its pending settle.
+    const updateNowMarkerRef = useRef(updateNowMarker);
+    useLayoutEffect(() => { updateNowMarkerRef.current = updateNowMarker; }, [updateNowMarker]);
+
+    // Every chart has the same pixels-per-hour and viewport width. Mirror the real
+    // scroll position directly, not React state, and ignore the resulting follower events.
+    const syncPosition = useCallback((left: number, source?: HTMLDivElement) => {
+        for (const el of getRegions()) {
+            if (el !== source && Math.abs(el.scrollLeft - left) > 0.5) {
+                el.scrollLeft = left;
+                expectedScrollLeft.current.set(el, el.scrollLeft);
+            }
+            updateNowMarkerRef.current(el);
         }
-    }, [duration, firstTs, plotWidth]);
+    }, [getRegions]);
+
+    const syncFromDrag = useCallback((el: HTMLDivElement) => {
+        expectedScrollLeft.current.set(el, el.scrollLeft);
+        syncPosition(el.scrollLeft, el);
+    }, [syncPosition]);
+
+    const positionAt = useCallback((ts: number) => {
+        const left = duration > 0 ? Math.max(0, Math.min(plotWidth, (ts - firstTs) / duration * plotWidth)) : 0;
+        syncPosition(left);
+    }, [duration, firstTs, plotWidth, syncPosition]);
 
     const selectDateAt = useCallback((ts: number) => {
         const date = moment.utc(ts).format('YYYY-MM-DD');
@@ -266,31 +277,34 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
             const ratio = plotWidth > 0 ? Math.max(0, Math.min(1, el.scrollLeft / plotWidth)) : 0;
             const at = firstTs + ratio * duration;
             const ts = snapToNearbyHour(allHourly, at);
-            if (ts !== at) positionAt(el, ts);
+            if (ts !== at) positionAt(ts);
+            else syncPosition(el.scrollLeft, el);
             settledTime.current = ts;
             followingNow.current = false;
             setCenterTs(ts);
             selectDateAt(ts);
         }, SCROLL_SETTLE_MS);
-    }, [allHourly, cancelSettle, duration, firstTs, plotWidth, positionAt, selectDateAt]);
+    }, [allHourly, cancelSettle, duration, firstTs, plotWidth, positionAt, selectDateAt, syncPosition]);
 
     const { isMoving: isDraggingOrCoasting, stop: stopDrag, handlers: dragHandlers } =
-        useTimelineDrag(scrollRef, hasHourly, cancelSettle, scheduleSettle);
+        useTimelineDrag(hasHourly, cancelSettle, scheduleSettle, syncFromDrag);
 
-    // Vertical wheel over the hourly chart scrolls it through time: up is forward, down is back.
-    // Horizontal wheel/trackpad gestures keep their normal behaviour.
+    // Keep horizontal/trackpad scrolling native; use Shift+wheel to move the timeline.
+    // Ordinary vertical wheel scrolling must be able to reach the stacked charts.
     useEffect(() => {
-        const el = scrollRef.current;
-        if (!el) return;
+        const regions = getRegions();
         const onWheel = (event: WheelEvent) => {
+            const el = event.currentTarget as HTMLDivElement;
             stopDrag(true);
-            if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+            if (!event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
             event.preventDefault();
             el.scrollLeft -= event.deltaY;
+            syncFromDrag(el);
+            scheduleSettle(el);
         };
-        el.addEventListener('wheel', onWheel, { passive: false });
-        return () => el.removeEventListener('wheel', onWheel);
-    }, [hasHourly, stopDrag]);
+        regions.forEach((el) => el.addEventListener('wheel', onWheel, { passive: false }));
+        return () => regions.forEach((el) => el.removeEventListener('wheel', onWheel));
+    }, [hasHourly, getRegions, stopDrag, syncFromDrag, scheduleSettle]);
 
     const dayTarget = allHourly.find((point) => point.timestamp.startsWith(`${selectedDate}T12`))?.ts
         ?? allHourly.find((point) => point.timestamp.startsWith(selectedDate))?.ts;
@@ -301,7 +315,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     useLayoutEffect(() => { openingTargetRef.current = openingTarget; }, [openingTarget]);
 
     useLayoutEffect(() => {
-        const el = scrollRef.current;
+        const el = getRegions()[0];
         if (!el || !viewportWidth) return;
         const changedDay = lastLayoutDate.current !== selectedDate;
         lastLayoutDate.current = selectedDate;
@@ -320,16 +334,16 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         const target = keepCenter ? previous : openingTargetRef.current;
         if (target === undefined) return;
         settledTime.current = target;
-        positionAt(el, target);
+        positionAt(target);
         if (!keepCenter) {
             followingNow.current = isTodaySelected && isNowAvailable;
             setCenterTs(followingNow.current ? null : target);
         }
-    }, [cancelSettle, dayTarget, firstTs, hasHourly, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable, isDraggingOrCoasting, stopDrag, zoneKey]);
+    }, [cancelSettle, dayTarget, firstTs, hasHourly, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable, isDraggingOrCoasting, stopDrag, zoneKey, getRegions]);
 
     useLayoutEffect(() => {
-        if (scrollRef.current) updateNowMarker(scrollRef.current);
-    }, [hasHourly, updateNowMarker, viewportWidth, selectedDate]);
+        getRegions().forEach(updateNowMarker);
+    }, [hasHourly, updateNowMarker, viewportWidth, selectedDate, getRegions]);
 
     const jumpToNow = () => {
         if (!nowPoint) return;
@@ -338,19 +352,17 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         settledTime.current = nowMs;
         followingNow.current = true;
         setCenterTs(null);
-        if (scrollRef.current) {
-            positionAt(scrollRef.current, nowMs);
-            updateNowMarker(scrollRef.current);
-        }
+        positionAt(nowMs);
         selectDateAt(nowMs);
     };
 
     const handleScroll = (event: React.UIEvent<HTMLDivElement>) => {
         const el = event.currentTarget;
         updateNowMarker(el);
-        const expected = expectedScrollLeft.current;
-        expectedScrollLeft.current = null;
-        if (expected !== null && Math.abs(el.scrollLeft - expected) < 1) return;
+        const expected = expectedScrollLeft.current.get(el);
+        expectedScrollLeft.current.delete(el);
+        if (expected !== undefined && Math.abs(el.scrollLeft - expected) < 1) return;
+        syncPosition(el.scrollLeft, el);
         if (!isDraggingOrCoasting()) scheduleSettle(el);
     };
 
@@ -388,41 +400,6 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                     </Typography>
                 </Box>
             </Box>
-            <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
-                <Button size="small" aria-label="Choose summary stats" aria-haspopup="menu" aria-expanded={!!statMenuAnchor}
-                    onClick={(event) => setStatMenuAnchor(event.currentTarget)}>Stats ▾</Button>
-                <Menu anchorEl={statMenuAnchor} open={!!statMenuAnchor} onClose={() => setStatMenuAnchor(null)}>
-                    {MEASURES.map((measure) => (
-                        <MenuItem key={measure.key} aria-label={measure.label} onClick={() => toggleMeasure(measure.key)}>
-                            <Checkbox checked={visibleMeasures[measure.key]} tabIndex={-1} disableRipple inputProps={{ 'aria-label': measure.label }} />
-                            {measure.label}
-                        </MenuItem>
-                    ))}
-                </Menu>
-            </Box>
-            <Box className={styles.metrics}>
-                {shownMeasures.map((measure) => {
-                    const value = currentPoint ? readingOf(currentPoint, measure.field)
-                        : measure.key === 'wind' ? headlineWind : measure.key === 'rain' ? headlineRainChance
-                        : measure.key === 'temp' ? headlineTemperature : null;
-                    return (
-                        <Box key={measure.key} className={styles.metric}>
-                            <Typography className={styles.metricLabel}>{measure.label.toUpperCase()}</Typography>
-                            <Typography className={styles.metricValue}>
-                                {value === null ? <Unavailable /> : <>{Number(value.toFixed(measure.decimals))}<small>{measure.unit}</small></>}
-                            </Typography>
-                        </Box>
-                    );
-                })}
-                <Box className={styles.metric}>
-                    <Typography className={styles.metricLabel}>SUNRISE</Typography>
-                    <Typography className={styles.metricValue}>{clockTime(sunrise)}</Typography>
-                </Box>
-                <Box className={styles.metric}>
-                    <Typography className={styles.metricLabel}>SUNSET</Typography>
-                    <Typography className={styles.metricValue}>{clockTime(sunset)}</Typography>
-                </Box>
-            </Box>
             {hasHourly && (
                 <Box className={styles.hourlySection}>
                     <Box className={styles.chartHeader}>
@@ -431,90 +408,159 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                             <span className={styles.nowDot} aria-hidden="true" />
                             Today &amp; Now
                         </Button>
-                        <Button size="small" className={styles.axesButton} onClick={(event) => setLineMenuAnchor(event.currentTarget)} aria-haspopup="menu" aria-expanded={!!lineMenuAnchor} aria-label="Choose lines">
-                            Lines ▾
-                        </Button>
-                        <Menu anchorEl={lineMenuAnchor} open={!!lineMenuAnchor} onClose={() => setLineMenuAnchor(null)}>
-                            {MEASURES.map((measure) => (
-                                <MenuItem key={measure.key} dense onClick={() => toggleMeasure(measure.key)}>
-                                    <FormControlLabel
-                                        control={<Checkbox size="small" sx={{ color: measure.color, '&.Mui-checked': { color: measure.color } }} checked={visibleMeasures[measure.key]} tabIndex={-1} disableRipple />}
-                                        label={<><span className={styles.swatch} style={{ background: measure.color }} aria-hidden="true" />{measure.label}</>}
-                                        onClick={(event) => event.preventDefault()}
-                                    />
-                                </MenuItem>
-                            ))}
-                        </Menu>
                     </Box>
-                    <Box ref={stageRef} className={styles.timelineStage}>
-                        <Box
-                            ref={scrollRef}
-                            role="region"
-                            aria-label="Hourly temperature, scroll to change day"
-                            tabIndex={0}
-                            onScroll={handleScroll}
-                            sx={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', height: chartHeight + SCROLLBAR_ALLOWANCE }}
-                        >
-                            <div className={styles.timelineDragSurface} {...dragHandlers}>
-                                <LineChart width={viewportWidth > 0 ? chartWidth : Math.max(plotWidth, HOUR_WIDTH)} height={chartHeight} data={allHourly}
-                                    margin={{ top: 5, bottom: 5, left: duration > 0 ? inset : 0, right: duration > 0 ? inset : 0 }}>
-                                    <CartesianGrid strokeDasharray="3 3" stroke={theme.palette.divider} />
-                                    <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow height={30} ticks={allHourly.filter((_, index) => index % 2 === 0).map((point) => point.ts)} tickFormatter={(value) => moment.utc(value).format('h A')} tick={{ fill: theme.palette.text.secondary, fontSize: 11 }} />
-                                    {yAxes}
-                                    {allHourly.filter((point) => point.timestamp.slice(11, 13) === '00').map((point) => (
-                                        <ReferenceLine yAxisId="temp" key={point.timestamp} x={point.ts} stroke={theme.palette.divider} label={{ value: moment.utc(point.timestamp).format('ddd M/D'), position: 'insideTopLeft', fontSize: 11, fill: theme.palette.text.secondary }} />
-                                    ))}
-                                    {nowPoint && (
-                                        <ReferenceLine className={styles.onChartNow} yAxisId="temp" x={nowMs} stroke="#d32f2f" strokeWidth={2} strokeDasharray="4 3" label={{ value: 'Now', position: 'insideTopRight', fontSize: 11, fontWeight: 700, fill: '#d32f2f' }} />
-                                    )}
-                                    {chartLines()}
-                                    {nowPoint && shownMeasures.map((measure) => {
-                                        const value = readingOf(nowPoint, measure.field);
-                                        return value !== null && (
-                                            <ReferenceDot key={`now-${measure.key}`} yAxisId={measure.key} x={nowMs} y={value}
-                                                shape={({ cx, cy }: { cx?: number; cy?: number }) => (
-                                                    <>
-                                                        <circle className={styles.onChartNow} cx={cx} cy={cy}
-                                                            r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />
-                                                        {markerOverlay && createPortal(
-                                                            <circle className={styles.pinnedNowDot} cx={3} cy={cy}
-                                                                r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />,
-                                                            markerOverlay
-                                                        )}
-                                                    </>
-                                                )}
-                                            />
-                                        );
-                                    })}
-                                    {currentPoint && markerOverlay && shownMeasures.map((measure) => {
-                                        const value = readingOf(currentPoint, measure.field);
-                                        return value !== null && (
-                                            <ReferenceDot key={`cursor-${measure.key}`} yAxisId={measure.key} x={currentPoint.ts} y={value}
-                                                // Use the chart's real y scale, but anchor x to the fixed cursor.
-                                                shape={({ cy }: { cy?: number }) => createPortal(
-                                                    <circle cx="50%" cy={cy} r={5} fill={measure.color}
-                                                        stroke="#fff" strokeWidth={2} />,
-                                                    markerOverlay
-                                                )}
-                                            />
-                                        );
-                                    })}
-                                </LineChart>
-                            </div>
-                        </Box>
-                        <Box aria-hidden="true" className={styles.timelineCursor}
-                            sx={{ borderColor: theme.palette.primary.main, height: chartHeight - 40 }} />
-                        {nowPoint && (
-                            <Box aria-hidden="true" className={styles.pinnedNow} sx={{ height: chartHeight - 40 }}>
-                                <span>Now</span>
-                            </Box>
-                        )}
-                        <svg ref={setMarkerOverlay} aria-hidden="true" className={styles.markerOverlay}
-                            height={chartHeight} />
-                    </Box>
+                    <Typography className={styles.timelineHint}>
+                        Drag or scroll sideways on any graph to move them all. Shift + wheel also moves through time.
+                    </Typography>
                 </Box>
             )}
+            <div ref={timelinesRef}>
+                {GROUPS.map(group => {
+                    const measures = group.keys.map(key => MEASURES.find(measure => measure.key === key)!);
+                    return (
+                        <section key={group.title} className={styles.metricGroup} aria-label={group.title}>
+                            <Typography component="h2" className={styles.groupTitle}>{group.title}</Typography>
+                            <Box className={styles.metrics}>
+                                {measures.map(measure => {
+                                    const value = currentPoint ? readingOf(currentPoint, measure.field)
+                                        : measure.key === 'wind' ? headlineWind : measure.key === 'rain' ? headlineRainChance
+                                        : measure.key === 'temp' ? headlineTemperature : null;
+                                    return (
+                                        <Box key={measure.key} className={styles.metric}>
+                                            <Typography className={styles.metricLabel}>
+                                                <span className={styles.swatch} style={{ background: measure.color }} aria-hidden="true" />
+                                                {measure.label.toUpperCase()}
+                                            </Typography>
+                                            <Typography className={styles.metricValue}>
+                                                {value === null ? <Unavailable /> : <>{Number(value.toFixed(measure.decimals))}<small>{measure.unit}</small></>}
+                                            </Typography>
+                                        </Box>
+                                    );
+                                })}
+                                {group.daylight && <>
+                                    <Box className={styles.metric}>
+                                        <Typography className={styles.metricLabel}>SUNRISE</Typography>
+                                        <Typography className={styles.metricValue}>{clockTime(sunrise)}</Typography>
+                                    </Box>
+                                    <Box className={styles.metric}>
+                                        <Typography className={styles.metricLabel}>SUNSET</Typography>
+                                        <Typography className={styles.metricValue}>{clockTime(sunset)}</Typography>
+                                    </Box>
+                                </>}
+                            </Box>
+                            {hasHourly && measures.map(measure => (
+                                <WeatherMetricChart key={measure.key} measure={measure} data={allHourly}
+                                    chartHeight={chartHeight} chartWidth={viewportWidth > 0 ? chartWidth : Math.max(plotWidth, HOUR_WIDTH)}
+                                    inset={duration > 0 ? inset : 0} domain={domain}
+                                    nowMs={nowMs} nowPoint={nowPoint} currentPoint={currentPoint}
+                                    onScroll={handleScroll} onPress={stopDrag} dragHandlers={dragHandlers} />
+                            ))}
+                        </section>
+                    );
+                })}
+            </div>
         </Box>
+    );
+};
+
+interface MetricChartProps {
+    measure: Measure;
+    data: HourlyPoint[];
+    chartHeight: number;
+    chartWidth: number;
+    inset: number;
+    domain: number[];
+    nowMs: number;
+    nowPoint: HourlyPoint | null;
+    currentPoint: HourlyPoint | null;
+    onScroll: (event: React.UIEvent<HTMLDivElement>) => void;
+    onPress: (shouldSettle?: boolean) => void;
+    dragHandlers: ReturnType<typeof useTimelineDrag>['handlers'];
+}
+
+const WeatherMetricChart: React.FC<MetricChartProps> = ({
+    measure, data, chartHeight, chartWidth, inset, domain, nowMs, nowPoint, currentPoint,
+    onScroll, onPress, dragHandlers,
+}) => {
+    const theme = useTheme();
+    const [markerOverlay, setMarkerOverlay] = useState<SVGSVGElement | null>(null);
+    const nowValue = nowPoint ? readingOf(nowPoint, measure.field) : null;
+    const currentValue = currentPoint ? readingOf(currentPoint, measure.field) : null;
+    const hasReadings = data.some(point => readingOf(point, measure.field) !== null);
+
+    return (
+        <div className={styles.metricChart}>
+            <Typography component="h3" className={styles.metricChartTitle}>
+                <span className={styles.swatch} style={{ background: measure.color }} aria-hidden="true" />
+                {measure.label}{measure.unit && <small> ({measure.unit.trim()})</small>}
+                {!hasReadings && <small className={styles.noReadings}> · No hourly readings</small>}
+            </Typography>
+            <Box className={styles.timelineStage}>
+                <Box data-weather-timeline={measure.key}
+                    role="region" aria-label={`Hourly ${measure.label.toLowerCase()}, scroll to change day`}
+                    tabIndex={0} onScroll={onScroll}
+                    onPointerDown={(event) => {
+                        // Scrollbar interaction also interrupts a fling in another chart.
+                        if (event.target === event.currentTarget) onPress(true);
+                    }}
+                    onKeyDown={() => onPress(true)}
+                    sx={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', height: chartHeight + SCROLLBAR_ALLOWANCE }}>
+                    <div className={styles.timelineDragSurface} {...dragHandlers}>
+                        <LineChart width={chartWidth} height={chartHeight} data={data}
+                            margin={{ top: 5, bottom: 5, left: inset, right: inset }}>
+                            <CartesianGrid strokeDasharray="3 3" stroke={theme.palette.divider} />
+                            <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow height={30}
+                                ticks={data.filter((_, index) => index % 2 === 0).map(point => point.ts)}
+                                tickFormatter={value => moment.utc(value).format('h A')}
+                                tick={{ fill: theme.palette.text.secondary, fontSize: 11 }} />
+                            <YAxis yAxisId={measure.key} domain={measure.domain as [number, number]} hide />
+                            {data.filter(point => point.timestamp.slice(11, 13) === '00').map(point => (
+                                <ReferenceLine yAxisId={measure.key} key={point.timestamp} x={point.ts} stroke={theme.palette.divider}
+                                    label={{ value: moment.utc(point.timestamp).format('ddd M/D'), position: 'insideTopLeft', fontSize: 11, fill: theme.palette.text.secondary }} />
+                            ))}
+                            {nowPoint && (
+                                <ReferenceLine className={styles.onChartNow} yAxisId={measure.key} x={nowMs}
+                                    stroke="#d32f2f" strokeWidth={2} strokeDasharray="4 3"
+                                    label={{ value: 'Now', position: 'insideTopRight', fontSize: 11, fontWeight: 700, fill: '#d32f2f' }} />
+                            )}
+                            <Line yAxisId={measure.key} type="monotone" dataKey={measure.field} stroke={measure.color}
+                                strokeWidth={measure.width ?? 2} dot={false} isAnimationActive={false} />
+                            {nowValue !== null && (
+                                <ReferenceDot yAxisId={measure.key} x={nowMs} y={nowValue}
+                                    shape={({ cx, cy }: { cx?: number; cy?: number }) => (
+                                        <>
+                                            <circle className={styles.onChartNow} cx={cx} cy={cy}
+                                                r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />
+                                            {markerOverlay && createPortal(
+                                                <circle className={styles.pinnedNowDot} cx={3} cy={cy}
+                                                    r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />,
+                                                markerOverlay
+                                            )}
+                                        </>
+                                    )}
+                                />
+                            )}
+                            {currentPoint && currentValue !== null && markerOverlay && (
+                                <ReferenceDot yAxisId={measure.key} x={currentPoint.ts} y={currentValue}
+                                    shape={({ cy }: { cy?: number }) => createPortal(
+                                        <circle cx="50%" cy={cy} r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />,
+                                        markerOverlay
+                                    )}
+                                />
+                            )}
+                        </LineChart>
+                    </div>
+                </Box>
+                <Box aria-hidden="true" className={styles.timelineCursor}
+                    sx={{ borderColor: theme.palette.primary.main, height: chartHeight - 40 }} />
+                {nowPoint && (
+                    <Box aria-hidden="true" className={styles.pinnedNow} sx={{ height: chartHeight - 40 }}>
+                        <span>Now</span>
+                    </Box>
+                )}
+                <svg ref={setMarkerOverlay} aria-hidden="true" className={styles.markerOverlay} height={chartHeight} />
+            </Box>
+        </div>
     );
 };
 
