@@ -35,6 +35,8 @@ const HOUR_MS = 3_600_000;
 export const SCROLL_SETTLE_MS = 180;
 const SNAP_WINDOW_MS = 10 * 60_000;
 const MARKER_EDGE_INSET = 2;
+const CHART_MARGIN_Y = 5;
+const TIME_AXIS_HEIGHT = 30;
 
 const snapToNearbyHour = (points: { ts: number }[], at: number) => {
     const after = points.findIndex(({ ts }) => ts >= at);
@@ -64,6 +66,8 @@ type Measure = {
 
 const atLeast = (floor: number, step: number) => (max: number) => Math.max(floor, Math.ceil(max / step) * step);
 
+const aqiUpperBound = atLeast(100, 50);
+
 const MEASURES: Measure[] = [
     { key: 'temp', field: 'temperature', label: 'Temperature', unit: '°F', color: '#187a72', decimals: 1, domain: [0, 120], width: 3 },
     { key: 'rain', field: 'rainChance', label: 'Rain chance', unit: '%', color: '#1976d2', decimals: 0, domain: [0, 100] },
@@ -78,7 +82,7 @@ const MEASURES: Measure[] = [
     { key: 'pressure', field: 'surface_pressure', label: 'Pressure', unit: ' hPa', color: '#6d4c41', decimals: 0, domain: ['auto', 'auto'] },
     { key: 'radiation', field: 'shortwave_radiation', label: 'Solar radiation', unit: ' W/m²', color: '#f9a825', decimals: 0, domain: [0, atLeast(100, 100)] },
     { key: 'visibility', field: 'visibility', label: 'Visibility', unit: ' mi', color: '#43a047', decimals: 1, domain: [0, atLeast(5, 5)], scale: 1 / 1609.344 },
-    { key: 'aqi', field: 'us_aqi', label: 'Air quality (US AQI)', unit: '', color: '#e91e63', decimals: 0, domain: [0, atLeast(100, 50)] },
+    { key: 'aqi', field: 'us_aqi', label: 'Air quality (US AQI)', unit: '', color: '#e91e63', decimals: 0, domain: [0, aqiUpperBound] },
 ];
 // Group related readings, but give each metric its own independent value scale.
 const GROUPS: { title: string; keys: MeasureKey[]; daylight?: boolean }[] = [
@@ -105,19 +109,34 @@ const readingOf = (point: HourlyPoint, field: string): number | null => {
     return typeof value === 'number' ? value : null;
 };
 
+// Find the adjacent hours in logarithmic time, even when a long history is loaded.
+const surroundingHours = (points: HourlyPoint[], at: number) => {
+    if (points.length === 0 || at < points[0].ts || at > points[points.length - 1].ts) return null;
+    let lo = 0;
+    let hi = points.length - 1;
+    while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (points[mid].ts < at) lo = mid + 1;
+        else hi = mid;
+    }
+    const b = points[lo];
+    const a = points[Math.max(0, lo - (b.ts === at ? 0 : 1))];
+    return { a, b, ratio: b.ts === a.ts ? 0 : (at - a.ts) / (b.ts - a.ts) };
+};
+
+const interpolateReading = (hours: NonNullable<ReturnType<typeof surroundingHours>>, field: string) => {
+    const x = readingOf(hours.a, field);
+    const y = readingOf(hours.b, field);
+    return x === null || y === null ? null : x + (y - x) * hours.ratio;
+};
+
 // Linear interpolation of every measure at `at` (ms); a measure is null when either neighbouring hour has no reading.
 export const interpolateAt = (points: HourlyPoint[], at: number): HourlyPoint | null => {
-    if (points.length === 0 || at < points[0].ts || at > points[points.length - 1].ts) return null;
-    let after = points.findIndex((point) => point.ts >= at);
-    if (after < 0) after = points.length - 1;
-    const b = points[after];
-    const a = points[Math.max(0, after - (b.ts === at ? 0 : 1))];
-    const ratio = b.ts === a.ts ? 0 : (at - a.ts) / (b.ts - a.ts);
+    const hours = surroundingHours(points, at);
+    if (!hours) return null;
     const result: HourlyPoint = { timestamp: '', ts: at, time: moment.utc(at).format('h:mm A') };
     for (const { field } of MEASURES) {
-        const x = readingOf(a, field);
-        const y = readingOf(b, field);
-        result[field] = x === null || y === null ? null : x + (y - x) * ratio;
+        result[field] = interpolateReading(hours, field);
     }
     return result;
 };
@@ -203,6 +222,10 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const plotWidth = duration > 0 ? Math.max(1, Math.round(duration / HOUR_MS * HOUR_WIDTH)) : 0;
     const chartWidth = Math.max(1, plotWidth + viewportWidth);
     const domain = duration > 0 ? [firstTs, lastTs] : [firstTs - HOUR_MS / 2, lastTs + HOUR_MS / 2];
+    // AQI uses an explicit linear scale, shared by the chart and its live cursor.
+    const aqiMax = useMemo(() => aqiUpperBound(allHourly.reduce(
+        (max, point) => Math.max(max, readingOf(point, 'us_aqi') ?? 0), 0
+    )), [allHourly]);
     const nowPoint = interpolateAt(allHourly, nowMs);
     const nowX = inset + (duration > 0 ? (nowMs - firstTs) / duration * plotWidth : 0);
     const [centerTs, setCenterTs] = useState<number | null>(null);
@@ -225,7 +248,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
 
     // The real marker scrolls with the plot. Only toggle a fixed left marker when it leaves
     // the viewport; never move a clamped SVG line or update React state on a scroll event.
-    const updateNowMarker = useCallback((el: HTMLDivElement) => {
+    const updateMarkers = useCallback((el: HTMLDivElement) => {
         const stage = el.parentElement;
         if (!stage) return;
         const markerInRange = nowMs >= firstTs && nowMs <= lastTs;
@@ -233,12 +256,28 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         const next = String(markerInRange &&
             (viewportX < MARKER_EDGE_INSET || viewportX > el.clientWidth - MARKER_EDGE_INSET));
         if (stage.dataset.nowPinned !== next) stage.dataset.nowPinned = next;
-    }, [firstTs, lastTs, nowMs, nowX]);
+
+        // Move only the AQI overlay circle, not the chart or the summary. Its x stays
+        // centered while the y tracks the actual scroll position, even during a fling.
+        if (el.dataset.weatherTimeline !== 'aqi') return;
+        const dot = stage.querySelector<SVGCircleElement>('[data-aqi-cursor]');
+        if (!dot) return;
+        const ratio = plotWidth > 0 ? Math.max(0, Math.min(1, el.scrollLeft / plotWidth)) : 0;
+        const hours = surroundingHours(allHourly, firstTs + ratio * duration);
+        const value = hours ? interpolateReading(hours, 'us_aqi') : null;
+        if (value === null) {
+            dot.setAttribute('visibility', 'hidden');
+            return;
+        }
+        const plotHeight = chartHeight - TIME_AXIS_HEIGHT - 2 * CHART_MARGIN_Y;
+        dot.setAttribute('cy', String(CHART_MARGIN_Y + (1 - value / aqiMax) * plotHeight));
+        dot.setAttribute('visibility', 'visible');
+    }, [firstTs, lastTs, nowMs, nowX, plotWidth, allHourly, duration, chartHeight, aqiMax]);
 
     // Keep positionAt stable across minute ticks, so updating Now never cancels
     // an in-progress native scroll or its pending settle.
-    const updateNowMarkerRef = useRef(updateNowMarker);
-    useLayoutEffect(() => { updateNowMarkerRef.current = updateNowMarker; }, [updateNowMarker]);
+    const updateMarkersRef = useRef(updateMarkers);
+    useLayoutEffect(() => { updateMarkersRef.current = updateMarkers; }, [updateMarkers]);
 
     // Every chart has the same pixels-per-hour and viewport width. Mirror the real
     // scroll position directly, not React state, and ignore the resulting follower events.
@@ -248,7 +287,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                 el.scrollLeft = left;
                 expectedScrollLeft.current.set(el, el.scrollLeft);
             }
-            updateNowMarkerRef.current(el);
+            updateMarkersRef.current(el);
         }
     }, [getRegions]);
 
@@ -342,8 +381,8 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     }, [cancelSettle, dayTarget, firstTs, hasHourly, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable, isDraggingOrCoasting, stopDrag, zoneKey, getRegions]);
 
     useLayoutEffect(() => {
-        getRegions().forEach(updateNowMarker);
-    }, [hasHourly, updateNowMarker, viewportWidth, selectedDate, getRegions]);
+        getRegions().forEach(updateMarkers);
+    }, [hasHourly, updateMarkers, viewportWidth, selectedDate, getRegions]);
 
     const jumpToNow = () => {
         if (!nowPoint) return;
@@ -358,7 +397,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
 
     const handleScroll = (event: React.UIEvent<HTMLDivElement>) => {
         const el = event.currentTarget;
-        updateNowMarker(el);
+        updateMarkers(el);
         const expected = expectedScrollLeft.current.get(el);
         expectedScrollLeft.current.delete(el);
         if (expected !== undefined && Math.abs(el.scrollLeft - expected) < 1) return;
@@ -453,6 +492,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                                     chartHeight={chartHeight} chartWidth={viewportWidth > 0 ? chartWidth : Math.max(plotWidth, HOUR_WIDTH)}
                                     inset={duration > 0 ? inset : 0} domain={domain}
                                     nowMs={nowMs} nowPoint={nowPoint} currentPoint={currentPoint}
+                                    aqiMax={aqiMax}
                                     onScroll={handleScroll} onPress={stopDrag} dragHandlers={dragHandlers} />
                             ))}
                         </section>
@@ -473,6 +513,7 @@ interface MetricChartProps {
     nowMs: number;
     nowPoint: HourlyPoint | null;
     currentPoint: HourlyPoint | null;
+    aqiMax: number;
     onScroll: (event: React.UIEvent<HTMLDivElement>) => void;
     onPress: (shouldSettle?: boolean) => void;
     dragHandlers: ReturnType<typeof useTimelineDrag>['handlers'];
@@ -480,12 +521,13 @@ interface MetricChartProps {
 
 const WeatherMetricChart: React.FC<MetricChartProps> = ({
     measure, data, chartHeight, chartWidth, inset, domain, nowMs, nowPoint, currentPoint,
-    onScroll, onPress, dragHandlers,
+    aqiMax, onScroll, onPress, dragHandlers,
 }) => {
     const theme = useTheme();
     const [markerOverlay, setMarkerOverlay] = useState<SVGSVGElement | null>(null);
     const nowValue = nowPoint ? readingOf(nowPoint, measure.field) : null;
     const currentValue = currentPoint ? readingOf(currentPoint, measure.field) : null;
+    const liveAqi = measure.key === 'aqi';
     const hasReadings = data.some(point => readingOf(point, measure.field) !== null);
 
     return (
@@ -507,13 +549,14 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                     sx={{ flex: 1, minWidth: 0, overflowX: 'auto', overflowY: 'hidden', height: chartHeight + SCROLLBAR_ALLOWANCE }}>
                     <div className={styles.timelineDragSurface} {...dragHandlers}>
                         <LineChart width={chartWidth} height={chartHeight} data={data}
-                            margin={{ top: 5, bottom: 5, left: inset, right: inset }}>
+                            margin={{ top: CHART_MARGIN_Y, bottom: CHART_MARGIN_Y, left: inset, right: inset }}>
                             <CartesianGrid strokeDasharray="3 3" stroke={theme.palette.divider} />
-                            <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow height={30}
+                            <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow height={TIME_AXIS_HEIGHT}
                                 ticks={data.filter((_, index) => index % 2 === 0).map(point => point.ts)}
                                 tickFormatter={value => moment.utc(value).format('h A')}
                                 tick={{ fill: theme.palette.text.secondary, fontSize: 11 }} />
-                            <YAxis yAxisId={measure.key} domain={measure.domain as [number, number]} hide />
+                            <YAxis yAxisId={measure.key} domain={liveAqi ? [0, aqiMax] : measure.domain as [number, number]}
+                                allowDataOverflow={liveAqi} hide />
                             {data.filter(point => point.timestamp.slice(11, 13) === '00').map(point => (
                                 <ReferenceLine yAxisId={measure.key} key={point.timestamp} x={point.ts} stroke={theme.palette.divider}
                                     label={{ value: moment.utc(point.timestamp).format('ddd M/D'), position: 'insideTopLeft', fontSize: 11, fill: theme.palette.text.secondary }} />
@@ -523,7 +566,7 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                                     stroke="#d32f2f" strokeWidth={2} strokeDasharray="4 3"
                                     label={{ value: 'Now', position: 'insideTopRight', fontSize: 11, fontWeight: 700, fill: '#d32f2f' }} />
                             )}
-                            <Line yAxisId={measure.key} type="monotone" dataKey={measure.field} stroke={measure.color}
+                            <Line yAxisId={measure.key} type={liveAqi ? "linear" : "monotone"} dataKey={measure.field} stroke={measure.color}
                                 strokeWidth={measure.width ?? 2} dot={false} isAnimationActive={false} />
                             {nowValue !== null && (
                                 <ReferenceDot yAxisId={measure.key} x={nowMs} y={nowValue}
@@ -540,7 +583,7 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                                     )}
                                 />
                             )}
-                            {currentPoint && currentValue !== null && markerOverlay && (
+                            {!liveAqi && currentPoint && currentValue !== null && markerOverlay && (
                                 <ReferenceDot yAxisId={measure.key} x={currentPoint.ts} y={currentValue}
                                     shape={({ cy }: { cy?: number }) => createPortal(
                                         <circle cx="50%" cy={cy} r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />,
@@ -558,7 +601,10 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                         <span>Now</span>
                     </Box>
                 )}
-                <svg ref={setMarkerOverlay} aria-hidden="true" className={styles.markerOverlay} height={chartHeight} />
+                <svg ref={setMarkerOverlay} aria-hidden="true" className={styles.markerOverlay} height={chartHeight}>
+                    {liveAqi && <circle data-aqi-cursor="" cx="50%" cy={0} visibility="hidden"
+                        r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />}
+                </svg>
             </Box>
         </div>
     );

@@ -284,6 +284,8 @@ describe('WeatherCard', () => {
       const { rerender } = render(<WeatherCard forecastData={forecast()} hourlyData={hourly} onClose={onClose} />)
       const aqi = screen.getByRole('region', { name: /hourly air quality/i })
       expect(aqi.parentElement?.parentElement).toHaveTextContent('No hourly readings')
+      const cursor = aqi.parentElement?.querySelector('[data-aqi-cursor]')
+      expect(cursor).toHaveAttribute('visibility', 'hidden')
       expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent('—')
       rerender(<WeatherCard forecastData={forecast()} hourlyData={{
         ...hourly,
@@ -292,6 +294,8 @@ describe('WeatherCard', () => {
       expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent('30')
       expect(screen.getByRole('region', { name: /hourly air quality/i })).toBe(aqi)
       expect(aqi.parentElement?.parentElement).not.toHaveTextContent('No hourly readings')
+      expect(aqi.parentElement?.querySelector('[data-aqi-cursor]')).toBe(cursor)
+      expect(cursor).toHaveAttribute('visibility', 'visible')
     })
   })
 
@@ -404,9 +408,9 @@ describe('WeatherCard', () => {
         expect(region.scrollLeft).toBe(500)
       })
 
-      const startDragTest = (onSelectDate = vi.fn(), pointerType = 'mouse', key = 'temp') => {
+      const startDragTest = (onSelectDate = vi.fn(), pointerType = 'mouse', key = 'temp', hourly = twoDays) => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame', 'performance'] })
-        renderScrollable(onSelectDate)
+        renderScrollable(onSelectDate, hourly)
         allTimelines().forEach(chart => {
           Object.defineProperty(chart, 'scrollWidth', { value: 400 + 47 * 44 })
           chart.scrollLeft = 700
@@ -456,19 +460,31 @@ describe('WeatherCard', () => {
 
       it('coasts and slows after a touch swipe, then settles at the final time', () => {
         const onSelectDate = vi.fn()
-        const { region, point } = startDragTest(onSelectDate, 'touch', 'wind')
+        const { region, point } = startDragTest(onSelectDate, 'touch', 'wind', {
+          ...twoDays,
+          extra: { ...twoDays.extra, us_aqi: Array.from({ length: 48 }, (_, index) => index * 2) },
+        })
+        const dot = screen.getByRole('region', { name: /hourly air quality/i })
+          .parentElement!.querySelector('[data-aqi-cursor]')!
+        const initialY = Number(dot.getAttribute('cy'))
         point('pointerdown', 220, 0)
         point('pointermove', 180, 20)
         point('pointermove', 160, 40)
         expect(region.scrollLeft).toBe(760)
+        const dragY = Number(dot.getAttribute('cy'))
+        expect(dragY).toBeLessThan(initialY)
         point('pointerup', 160, 45)
         act(() => vi.advanceTimersByTime(96))
         const early = region.scrollLeft
+        const earlyY = Number(dot.getAttribute('cy'))
+        expect(dot).toHaveAttribute('visibility', 'visible')
+        expect(earlyY).toBeLessThan(dragY)
         expect(allTimelines().every(chart => chart.scrollLeft === early)).toBe(true)
         expect(allTimelines().every(chart => chart.parentElement?.dataset.nowPinned === region.parentElement?.dataset.nowPinned)).toBe(true)
         expect(early).toBeGreaterThan(760)
         act(() => vi.advanceTimersByTime(96))
         expect(region.scrollLeft - early).toBeGreaterThan(0)
+        expect(Number(dot.getAttribute('cy'))).toBeLessThan(earlyY)
         expect(region.scrollLeft - early).toBeLessThan(early - 760)
         expect(onSelectDate).not.toHaveBeenCalled()
         act(() => vi.advanceTimersByTime(1600))
@@ -583,6 +599,52 @@ describe('WeatherCard', () => {
         act(() => vi.advanceTimersByTime(1))
         expect(dot('50%')).not.toHaveAttribute('cy', y!)
         expect(dot('3')).toHaveAttribute('cy', y!)
+      })
+
+      it('moves the AQI cursor on the rendered line immediately while other graphs scroll', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
+        const aqiValues = Array.from({ length: 48 }, (_, index) => index === 37 ? null : index * 5)
+        const region = renderScrollable(vi.fn(), {
+          ...twoDays,
+          extra: { ...twoDays.extra, us_aqi: aqiValues },
+        })
+        const aqi = screen.getByRole('region', { name: /hourly air quality/i })
+        const stage = aqi.parentElement!
+        const dot = stage.querySelector('[data-aqi-cursor]')!
+        const nowDot = stage.querySelector('circle[cx="3"]')!
+        const nowY = nowDot.getAttribute('cy')
+        const curve = aqi.querySelector('.recharts-line-curve')!
+        // Compare the overlay's y coordinates with the actual SVG line, rather than
+        // duplicating the chart's scaling formula in these assertions.
+        const vertices = [...curve.getAttribute('d')!.matchAll(/[ML]([\d.]+),([\d.]+)/g)]
+        const yAt = (index: number) => Number(vertices[index][2])
+        const scrollTo = (left: number) => {
+          region.scrollLeft = left
+          fireEvent.scroll(region)
+          expect(aqi.scrollLeft).toBe(left)
+          expect(stage.querySelector('[data-aqi-cursor]')).toBe(dot)
+          expect(dot).toHaveAttribute('cx', '50%')
+        }
+
+        scrollTo(0)
+        expect(dot).toHaveAttribute('visibility', 'visible')
+        expect(Number(dot.getAttribute('cy'))).toBeCloseTo(yAt(0), 2)
+        scrollTo(35 * 44 + 22)
+        expect(Number(dot.getAttribute('cy'))).toBeCloseTo((yAt(35) + yAt(36)) / 2, 2)
+        expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent('125')
+        expect(nowDot).toHaveAttribute('cy', nowY!)
+
+        // A missing hourly value is a gap in the curve; do not display a phantom dot.
+        scrollTo(36 * 44 + 22)
+        expect(dot).toHaveAttribute('visibility', 'hidden')
+        scrollTo(36 * 44 + 4)
+        expect(dot).toHaveAttribute('visibility', 'hidden')
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
+        expect(aqi.scrollLeft).toBe(36 * 44)
+        expect(dot).toHaveAttribute('visibility', 'visible')
+        expect(Number(dot.getAttribute('cy'))).toBeCloseTo(yAt(36), 2)
+        expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent('180')
       })
 
       it('keeps the marker on the left when now is off either edge and preserves non-nearby times', () => {
