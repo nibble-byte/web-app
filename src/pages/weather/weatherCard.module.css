@@ -84,26 +84,54 @@
   color: #96a7a1;
 }
 
+.metricGroup {
+  margin-top: 20px;
+  padding: 16px;
+  min-width: 0;
+  border: 1px solid var(--card-line);
+  border-radius: 8px;
+}
+
+.groupTitle {
+  font-size: 1.1rem !important;
+  font-weight: 700 !important;
+}
+
 .metrics {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  margin: 20px 0 8px;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px;
+  margin: 12px 0 16px;
 }
 
 .metric {
   min-width: 0;
-  padding: 0 18px;
-  border-right: 1px solid var(--card-line);
+  border-radius: 6px;
+  padding: 10px;
+  background: rgba(120, 150, 140, 0.09);
 }
 
-.metric:nth-child(5n+1) {
-  padding-left: 0;
+.metricChart {
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--card-line);
 }
 
-.metric:nth-child(5n),
-.metric:last-child {
-  padding-right: 0;
-  border-right: 0;
+.metricChart + .metricChart {
+  margin-top: 12px;
+}
+
+.metricChartTitle {
+  font-size: 0.85rem !important;
+  font-weight: 600 !important;
+  margin-bottom: 6px !important;
+}
+
+.metricChartTitle small,
+.timelineHint {
+  color: var(--card-muted) !important;
+  font-size: 0.72rem !important;
+  font-weight: 400 !important;
 }
 
 .metricValue {
@@ -139,7 +167,7 @@
 
 .chartHeader {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: 1fr auto;
   align-items: center;
   gap: 12px;
   margin-bottom: 10px;
@@ -174,12 +202,6 @@
   border-color: currentColor !important;
 }
 
-.axesButton {
-  grid-column: 3;
-  justify-self: end;
-  text-transform: none !important;
-}
-
 .nowDot {
   width: 8px;
   height: 8px;
@@ -208,18 +230,6 @@
     font-size: 3.2rem !important;
   }
 
-  .metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    row-gap: 18px;
-  }
-
-  .metric:nth-child(2) {
-    border-right: 0;
-  }
-
-  .metric:nth-child(3) {
-    padding-left: 0;
-  }
 }
 
 /* Compact profile, applied by the component on phone-sized screens. */
@@ -271,13 +281,19 @@
   font-size: 0.8rem !important;
 }
 
+.mobile .metricGroup {
+  padding: 10px;
+  margin-top: 12px;
+}
+
 .mobile .metrics {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  margin: 10px 0 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 10px 0 12px;
+  gap: 8px;
 }
 
 .mobile .metric {
-  padding: 0 8px;
+  padding: 8px;
 }
 
 .mobile .metricValue {

@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from 'react';
-import type { PointerEvent, RefObject } from 'react';
+import type { PointerEvent } from 'react';
 
 const DRAG_THRESHOLD = 6;
 const RELEASE_WINDOW_MS = 90;
@@ -23,23 +23,27 @@ const limit = (left: number, max: number) => Math.max(0, Math.min(max, left));
 const maxScroll = (el: HTMLDivElement) => Math.max(0, el.scrollWidth - el.clientWidth);
 
 export function useTimelineDrag(
-    scrollRef: RefObject<HTMLDivElement>,
     enabled: boolean,
     onStart: () => void,
     onSettle: (el: HTMLDivElement) => void,
+    onScrollPosition: (el: HTMLDivElement) => void,
 ) {
     const drag = useRef<Drag | null>(null);
     const frame = useRef<number | null>(null);
+    const activeScroller = useRef<HTMLDivElement | null>(null);
+    const sync = useRef(onScrollPosition);
+    useLayoutEffect(() => { sync.current = onScrollPosition; }, [onScrollPosition]);
     const settle = useRef(onSettle);
     useLayoutEffect(() => { settle.current = onSettle; }, [onSettle]);
 
     const isMoving = useCallback(() => !!drag.current?.active || frame.current !== null, []);
 
     const stop = useCallback((shouldSettle = false) => {
-        const el = scrollRef.current;
+        const el = activeScroller.current;
         const moving = isMoving();
         const gesture = drag.current;
         drag.current = null;
+        activeScroller.current = null;
         if (gesture) {
             delete gesture.surface.dataset.dragging;
             if (gesture.surface.hasPointerCapture?.(gesture.id)) {
@@ -51,14 +55,15 @@ export function useTimelineDrag(
             frame.current = null;
         }
         if (shouldSettle && moving && el) settle.current(el);
-    }, [isMoving, scrollRef]);
+    }, [isMoving]);
 
     useLayoutEffect(() => () => stop(), [enabled, stop]);
 
     function onPointerDown(event: PointerEvent<HTMLDivElement>) {
-        const el = scrollRef.current;
+        const el = event.currentTarget.parentElement as HTMLDivElement | null;
         if (!el || maxScroll(el) <= 0 || !event.isPrimary || event.button !== 0 || drag.current) return;
         stop(true);
+        activeScroller.current = el;
         drag.current = {
             id: event.pointerId, surface: event.currentTarget, left: el.scrollLeft,
             startX: event.clientX, startY: event.clientY, x: event.clientX,
@@ -69,7 +74,7 @@ export function useTimelineDrag(
 
     function onPointerMove(event: PointerEvent<HTMLDivElement>) {
         const gesture = drag.current;
-        const el = scrollRef.current;
+        const el = activeScroller.current;
         if (!el || !gesture || gesture.id !== event.pointerId) return;
         if (!gesture.active) {
             const x = Math.abs(event.clientX - gesture.startX);
@@ -95,11 +100,12 @@ export function useTimelineDrag(
         gesture.time = event.timeStamp;
         gesture.left = limit(gesture.left + delta, maxScroll(el));
         el.scrollLeft = gesture.left;
+        sync.current(el);
     }
 
     function onPointerUp(event: PointerEvent<HTMLDivElement>) {
         const gesture = drag.current;
-        const el = scrollRef.current;
+        const el = activeScroller.current;
         if (!el || !gesture || gesture.id !== event.pointerId) return;
         const releaseSpeed = gesture.speed * Math.exp(-Math.max(0, event.timeStamp - gesture.time) / RELEASE_WINDOW_MS);
         const coast = gesture.active && event.timeStamp - gesture.time < RELEASE_WINDOW_MS
@@ -109,6 +115,7 @@ export function useTimelineDrag(
         if (!coast) return;
 
         // Keep a fractional position across frames; scrollLeft may round to a CSS pixel.
+        activeScroller.current = el;
         let left = el.scrollLeft;
         let speed = releaseSpeed;
         let previousTime = performance.now();
@@ -119,9 +126,11 @@ export function useTimelineDrag(
             const max = maxScroll(el);
             left = limit(left + speed * SLOWDOWN_MS * (1 - decay), max);
             el.scrollLeft = left;
+            sync.current(el);
             speed *= decay;
             if (Math.abs(speed) < MIN_SPEED || left <= 0 || left >= max) {
                 frame.current = null;
+                activeScroller.current = null;
                 settle.current(el);
             } else {
                 frame.current = requestAnimationFrame(tick);

@@ -249,6 +249,24 @@ describe('Calendar', () => {
       expect(select).toHaveBeenCalledWith(1)
     })
 
+    it('centers a newly selected date in the strip without scrolling the page', () => {
+      const forecasts = [day(0), day(1), day(2)]
+      const select = vi.fn()
+      const { rerender } = render(<Calendar layout="strip" dailyForecasts={forecasts}
+        selectedForecastIndex={0} setSelectedForecastIndex={select} />)
+      const strip = screen.getByRole('group', { name: 'Select a day' })
+      const next = screen.getByRole('button', { name: /March 12/ })
+      Object.defineProperty(strip, 'clientWidth', { value: 200 })
+      vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 0, 200, 80))
+      vi.spyOn(next, 'getBoundingClientRect').mockReturnValue(new DOMRect(250, 0, 80, 80))
+      const scrollIntoView = vi.fn()
+      Object.defineProperty(next, 'scrollIntoView', { configurable: true, value: scrollIntoView })
+      rerender(<Calendar layout="strip" dailyForecasts={forecasts}
+        selectedForecastIndex={2} setSelectedForecastIndex={select} />)
+      expect(strip.scrollLeft).toBe(180)
+      expect(scrollIntoView).not.toHaveBeenCalled()
+    })
+
     describe('reaching the start', () => {
       const scrollStripTo = (strip: HTMLElement, scrollLeft: number) => {
         Object.defineProperty(strip, 'scrollLeft', {
