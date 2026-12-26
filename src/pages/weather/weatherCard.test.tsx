@@ -367,7 +367,74 @@ describe('WeatherCard', () => {
         return region
       }
 
-      const allTimelines = () => screen.getAllByRole('region', { name: /^Hourly .*scroll to change day$/ })
+      const allTimelines = () => screen.queryAllByRole('region', { name: /^Hourly .*scroll to change day$/ })
+
+      it('collapses each category independently and restores its graphs at the current shared position', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
+        const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400)
+        try {
+          const onSelectDate = vi.fn()
+          const region = renderScrollable(onSelectDate)
+          const windToggle = screen.getByRole('button', { name: 'Wind' })
+          const panel = document.getElementById(windToggle.getAttribute('aria-controls')!)!
+          expect(windToggle).toHaveAttribute('aria-expanded', 'true')
+          fireEvent.click(windToggle)
+          expect(windToggle).toHaveAttribute('aria-expanded', 'false')
+          expect(panel).toHaveAttribute('hidden')
+          expect(screen.queryByRole('region', { name: /^Hourly wind, /i })).not.toBeInTheDocument()
+          expect(within(screen.getByRole('region', { name: 'Wind' })).queryByText('WIND')).not.toBeInTheDocument()
+          expect(allTimelines()).toHaveLength(11)
+
+          // Reopen while the other graphs have moved, but before the debounce fires.
+          region.scrollLeft = 10 * 44 + 22
+          fireEvent.scroll(region)
+          fireEvent.click(windToggle)
+          expect(windToggle).toHaveAttribute('aria-expanded', 'true')
+          expect(panel).not.toHaveAttribute('hidden')
+          expect(allTimelines()).toHaveLength(14)
+          expect(allTimelines().every(chart => chart.scrollLeft === 10 * 44 + 22)).toBe(true)
+          const wind = screen.getByRole('region', { name: /^Hourly wind, /i })
+          expect(wind.parentElement!.querySelector('[data-weather-cursor]')).toHaveAttribute('visibility', 'visible')
+          expect(onSelectDate).not.toHaveBeenCalled()
+          act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
+          expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
+
+          // Newly mounted graphs retain native scrolling and Shift+wheel support.
+          fireEvent.wheel(wind, { deltaY: -44, shiftKey: true })
+          expect(allTimelines().every(chart => chart.scrollLeft === 11 * 44 + 22)).toBe(true)
+        } finally {
+          width.mockRestore()
+        }
+      })
+
+      it('retains the shared position across collapsing all categories and can jump to Now while hidden', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
+        const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400)
+        try {
+          const onSelectDate = vi.fn()
+          const region = renderScrollable(onSelectDate)
+          const toggles = ['Temperature & moisture', 'Precipitation', 'Wind', 'Sky & daylight', 'Atmosphere & air quality']
+            .map(name => screen.getByRole('button', { name }))
+          region.scrollLeft = 10 * 44 + 22
+          fireEvent.scroll(region)
+          toggles.forEach(toggle => fireEvent.click(toggle))
+          expect(allTimelines()).toHaveLength(0)
+          act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
+          expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
+          fireEvent.click(toggles[2])
+          expect(allTimelines()).toHaveLength(3)
+          expect(allTimelines().every(chart => chart.scrollLeft === 10 * 44 + 22)).toBe(true)
+          fireEvent.click(toggles[2])
+          fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
+          fireEvent.click(toggles[4])
+          expect(allTimelines()).toHaveLength(2)
+          expect(allTimelines().every(chart => chart.scrollLeft === 25 * 44)).toBe(true)
+        } finally {
+          width.mockRestore()
+        }
+      })
 
       it('synchronizes native horizontal scrolling from any graph, without feedback from followers', () => {
         vi.useFakeTimers()
@@ -482,23 +549,29 @@ describe('WeatherCard', () => {
         const onSelectDate = vi.fn()
         const { region, point } = startDragTest(onSelectDate, 'touch', 'wind', {
           ...twoDays,
+          temperature_2m: Array.from({ length: 48 }, (_, index) => 40 + index),
           extra: { ...twoDays.extra, us_aqi: Array.from({ length: 48 }, (_, index) => index * 2) },
         })
         const dot = screen.getByRole('region', { name: /hourly air quality/i })
           .parentElement!.querySelector('[data-aqi-cursor]')!
+        const tempDot = document.querySelector('[data-weather-cursor="temp"]')!
         const initialY = Number(dot.getAttribute('cy'))
+        const initialTempY = Number(tempDot.getAttribute('cy'))
         point('pointerdown', 220, 0)
         point('pointermove', 180, 20)
         point('pointermove', 160, 40)
         expect(region.scrollLeft).toBe(760)
         const dragY = Number(dot.getAttribute('cy'))
         expect(dragY).toBeLessThan(initialY)
+        expect(Number(tempDot.getAttribute('cy'))).toBeLessThan(initialTempY)
+        const dragTempY = Number(tempDot.getAttribute('cy'))
         point('pointerup', 160, 45)
         act(() => vi.advanceTimersByTime(96))
         const early = region.scrollLeft
         const earlyY = Number(dot.getAttribute('cy'))
         expect(dot).toHaveAttribute('visibility', 'visible')
         expect(earlyY).toBeLessThan(dragY)
+        expect(Number(tempDot.getAttribute('cy'))).toBeLessThan(dragTempY)
         expect(allTimelines().every(chart => chart.scrollLeft === early)).toBe(true)
         expect(allTimelines().every(chart => chart.parentElement?.dataset.nowPinned === region.parentElement?.dataset.nowPinned)).toBe(true)
         expect(early).toBeGreaterThan(760)
@@ -591,7 +664,7 @@ describe('WeatherCard', () => {
         expect(onSelectDate).not.toHaveBeenCalled()
       })
 
-      it('keeps both sets of dots anchored and only updates the cursor readings after settling', () => {
+      it('keeps Now anchored and the cursor moving while the summary waits for settling', () => {
         vi.useFakeTimers()
         vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
         const region = renderScrollable(vi.fn(), {
@@ -601,10 +674,12 @@ describe('WeatherCard', () => {
         })
         const stage = region.parentElement!
         const dot = (x: string) => stage.querySelector(`circle[cx="${x}"][fill="#187a72"]`)!
+        fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
         const cursorAtRest = dot('50%')
         const nowAtRest = dot('3')
         const y = cursorAtRest.getAttribute('cy')
-        expect(nowAtRest).toHaveAttribute('cy', y!)
+        const nowY = nowAtRest.getAttribute('cy')
+        expect(Number(nowY)).toBeCloseTo(Number(y), 6)
         expect(stage.querySelectorAll('circle[cx="50%"]')).toHaveLength(1)
         expect(stage.querySelectorAll('circle[cx="3"]')).toHaveLength(1)
 
@@ -613,12 +688,96 @@ describe('WeatherCard', () => {
         expect(stage).toHaveAttribute('data-now-pinned', 'true')
         act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
         expect(dot('50%')).toBe(cursorAtRest)
-        expect(dot('50%')).toHaveAttribute('cy', y!)
+        expect(dot('50%')).not.toHaveAttribute('cy', y!)
+        const movedY = cursorAtRest.getAttribute('cy')
+        expect(screen.getByText('NOW')).toBeInTheDocument()
         expect(dot('3')).toBe(nowAtRest)
+        expect(dot('3')).toHaveAttribute('cy', nowY!)
 
         act(() => vi.advanceTimersByTime(1))
-        expect(dot('50%')).not.toHaveAttribute('cy', y!)
-        expect(dot('3')).toHaveAttribute('cy', y!)
+        expect(dot('50%')).toHaveAttribute('cy', movedY!)
+        expect(screen.getByText('Tue 12:00 PM')).toBeInTheDocument()
+        expect(dot('3')).toHaveAttribute('cy', nowY!)
+      })
+
+      it('tracks the actual line on all fourteen graphs immediately, including dynamic and signed scales', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
+        const series = (start: number, step: number) => Array.from({ length: 48 }, (_, i) => start + i * step)
+        const onSelectDate = vi.fn()
+        const region = renderScrollable(onSelectDate, {
+          ...twoDays,
+          temperature_2m: series(-30, 4),
+          precipitation: series(0, 0.05),
+          precipitation_probability: series(0, 2),
+          windspeed_10m: series(0, 3),
+          extra: {
+            relativehumidity_2m: series(1, 2),
+            dewpoint_2m: series(-40, 3),
+            snowfall: series(0, 0.08),
+            winddirection_10m: series(0, 7),
+            windgusts_10m: series(0, 4),
+            cloudcover: series(0, 2),
+            surface_pressure: series(1009, 0.13),
+            shortwave_radiation: series(0, 20),
+            visibility: series(0, 1000),
+            us_aqi: series(0, 7),
+          },
+        })
+        const graphs = allTimelines().map(chart => {
+          const line = chart.querySelector('.recharts-line-curve')!
+          const dot = chart.parentElement!.querySelector('[data-weather-cursor]')!
+          const now = chart.parentElement!.querySelector('circle[cx="3"]')!
+          const vertices = [...line.getAttribute('d')!.matchAll(/[ML]([\d.]+),([\d.]+)/g)]
+          expect(vertices).toHaveLength(48)
+          expect(dot).toHaveAttribute('cx', '50%')
+          return { chart, dot, now, nowY: now.getAttribute('cy'), vertices }
+        })
+        const assertPosition = (hour: number, fraction: number) => {
+          for (const { chart, dot, now, nowY, vertices } of graphs) {
+            expect(chart.parentElement!.querySelector('[data-weather-cursor]')).toBe(dot)
+            expect(dot).toHaveAttribute('visibility', 'visible')
+            expect(dot).toHaveAttribute('cx', '50%')
+            const a = Number(vertices[hour][2])
+            const b = Number(vertices[hour + 1][2])
+            expect(Number(dot.getAttribute('cy'))).toBeCloseTo(a + (b - a) * fraction, 2)
+            expect(now).toHaveAttribute('cy', nowY!)
+          }
+        }
+
+        region.scrollLeft = 10 * 44 + 22
+        fireEvent.scroll(region)
+        assertPosition(10, 0.5)
+        expect(screen.getByText('NOW')).toBeInTheDocument()
+        expect(onSelectDate).not.toHaveBeenCalled()
+        // Scroll another graph in the other direction, before the debounce completes.
+        const pressure = graphs.find(({ chart }) => chart.dataset.weatherTimeline === 'pressure')!.chart
+        pressure.scrollLeft = 4 * 44 + 11
+        fireEvent.scroll(pressure)
+        assertPosition(4, 0.25)
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
+        expect(screen.getByText('NOW')).toBeInTheDocument()
+        expect(onSelectDate).not.toHaveBeenCalled()
+        act(() => vi.advanceTimersByTime(1))
+        assertPosition(4, 0.25)
+        expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
+      })
+
+      it('hides each cursor only over its own missing readings, and shows valid zeroes', () => {
+        vi.useFakeTimers()
+        const wind = [...twoDays.windspeed_10m]
+        wind[10] = null
+        const region = renderScrollable(vi.fn(), { ...twoDays, windspeed_10m: wind })
+        const cursor = (key: string) => document.querySelector(`[data-weather-cursor="${key}"]`)!
+        region.scrollLeft = 9 * 44 + 22
+        fireEvent.scroll(region)
+        expect(cursor('wind')).toHaveAttribute('visibility', 'hidden')
+        expect(cursor('precip')).toHaveAttribute('visibility', 'visible')
+        expect(cursor('temp')).toHaveAttribute('visibility', 'visible')
+        region.scrollLeft = 11 * 44
+        fireEvent.scroll(region)
+        expect(cursor('wind')).toHaveAttribute('visibility', 'visible')
+        expect(cursor('aqi')).toHaveAttribute('visibility', 'hidden')
       })
 
       it('moves the AQI cursor on the rendered line immediately while other graphs scroll', () => {

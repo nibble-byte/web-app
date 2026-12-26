@@ -51,6 +51,8 @@ type MeasureKey =
     | 'temp' | 'rain' | 'precip' | 'wind'
     | 'humidity' | 'dewpoint' | 'snow' | 'windDir' | 'gusts' | 'cloud' | 'pressure' | 'radiation' | 'visibility' | 'aqi';
 
+type ValueDomain = [number, number];
+
 type Measure = {
     key: MeasureKey;
     field: string;
@@ -85,6 +87,7 @@ const MEASURES: Measure[] = [
     { key: 'visibility', field: 'visibility', label: 'Visibility', unit: ' mi', color: '#43a047', decimals: 1, domain: [0, atLeast(5, 5)], scale: 1 / 1609.344 },
     { key: 'aqi', field: 'us_aqi', label: 'Air quality (US AQI)', unit: '', color: '#787878', decimals: 0, domain: [0, aqiUpperBound], width: 3 },
 ];
+const MEASURE_BY_KEY = new Map(MEASURES.map(measure => [measure.key, measure]));
 // Group related readings, but give each metric its own independent value scale.
 const GROUPS: { title: string; keys: MeasureKey[]; daylight?: boolean }[] = [
     { title: 'Temperature & moisture', keys: ['temp', 'dewpoint', 'humidity'] },
@@ -107,7 +110,34 @@ type HourlyPoint = {
 
 const readingOf = (point: HourlyPoint, field: string): number | null => {
     const value = point[field];
-    return typeof value === 'number' ? value : null;
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+};
+
+// Resolve each chart's numeric domain once per loaded data set. The line and live
+// overlay must share the exact same scale (including dynamic and negative readings).
+const valueDomain = (measure: Measure, points: HourlyPoint[]): ValueDomain => {
+    let low = Infinity;
+    let high = -Infinity;
+    for (const point of points) {
+        const value = readingOf(point, measure.field);
+        if (value !== null) {
+            low = Math.min(low, value);
+            high = Math.max(high, value);
+        }
+    }
+    const [lower, upper] = measure.domain;
+    if (measure.key === 'aqi') return [0, aqiUpperBound(Number.isFinite(high) ? high : 0)];
+    const min = typeof lower === 'number' ? Math.min(lower, low) : Number.isFinite(low) ? low : 0;
+    const max = typeof upper === 'function' ? upper(Number.isFinite(high) ? high : 0)
+        : typeof upper === 'number' ? Math.max(upper, high) : Number.isFinite(high) ? high : 1;
+
+    // Pressure uses a data-dependent range. Keep a little room above and below
+    // the series (and a nonzero range even if every reading is identical).
+    if (lower === 'auto' && upper === 'auto') {
+        const padding = max === min ? 1 : (max - min) * 0.05;
+        return [min - padding, max + padding];
+    }
+    return max === min ? [min - 1, max + 1] : [min, max];
 };
 
 // Find the adjacent hours in logarithmic time, even when a long history is loaded.
@@ -168,6 +198,11 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     onSelectDate,
 }) => {
     const timelinesRef = useRef<HTMLDivElement>(null);
+    const groupId = useId();
+    const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+    // Retain the current timeline position even if its source chart is unmounted.
+    const sharedScrollLeft = useRef<number | null>(null);
+    const wasWithoutRegions = useRef(false);
     const getRegions = useCallback(() => Array.from(
         timelinesRef.current?.querySelectorAll<HTMLDivElement>('[data-weather-timeline]') ?? []
     ), []);
@@ -214,6 +249,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         ),
     })), [hourlyData]);
     const hasHourly = allHourly.some((point) => point.timestamp.slice(0, 10) === selectedDate);
+    const hasVisibleCharts = hasHourly && collapsedGroups.size < GROUPS.length;
     const [viewportWidth, setViewportWidth] = useState(0);
     const chartHeight = mobile ? COMPACT_CHART_HEIGHT : CHART_HEIGHT;
     const firstTs = allHourly[0]?.ts ?? 0;
@@ -224,10 +260,10 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const plotWidth = duration > 0 ? Math.max(1, Math.round(duration / HOUR_MS * HOUR_WIDTH)) : 0;
     const chartWidth = Math.max(1, plotWidth + viewportWidth);
     const domain = duration > 0 ? [firstTs, lastTs] : [firstTs - HOUR_MS / 2, lastTs + HOUR_MS / 2];
-    // AQI uses an explicit linear scale, shared by the chart and its live cursor.
-    const aqiMax = useMemo(() => aqiUpperBound(allHourly.reduce(
-        (max, point) => Math.max(max, readingOf(point, 'us_aqi') ?? 0), 0
-    )), [allHourly]);
+    // Each chart's independent scale is shared by its line and centered cursor.
+    const valueDomains = useMemo(() => new Map(
+        MEASURES.map(measure => [measure.key, valueDomain(measure, allHourly)])
+    ), [allHourly]);
     const nowPoint = interpolateAt(allHourly, nowMs);
     const nowX = inset + (duration > 0 ? (nowMs - firstTs) / duration * plotWidth : 0);
     const [centerTs, setCenterTs] = useState<number | null>(null);
@@ -240,7 +276,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         const observer = new ResizeObserver(measure);
         observer.observe(el);
         return () => observer.disconnect();
-    }, [hasHourly, getRegions]);
+    }, [hasVisibleCharts, collapsedGroups, getRegions]);
 
     const cancelSettle = useCallback(() => {
         if (settleTimer.current !== null) clearTimeout(settleTimer.current);
@@ -259,23 +295,24 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
             (viewportX < MARKER_EDGE_INSET || viewportX > el.clientWidth - MARKER_EDGE_INSET));
         if (stage.dataset.nowPinned !== next) stage.dataset.nowPinned = next;
 
-        // Move only the AQI overlay circle, not the chart or the summary. Its x stays
-        // centered while the y tracks the actual scroll position, even during a fling.
-        if (el.dataset.weatherTimeline !== 'aqi') return;
-        const dot = stage.querySelector<SVGCircleElement>('[data-aqi-cursor]');
-        if (!dot) return;
+        // Keep the cursor x fixed; move just its overlay circle to the reading at
+        // the actual scroll position. No chart or summary state changes on scroll.
+        const measure = MEASURE_BY_KEY.get(el.dataset.weatherTimeline as MeasureKey);
+        const dot = stage.querySelector<SVGCircleElement>('[data-weather-cursor]');
+        if (!measure || !dot) return;
         const ratio = plotWidth > 0 ? Math.max(0, Math.min(1, el.scrollLeft / plotWidth)) : 0;
         const hours = surroundingHours(allHourly, firstTs + ratio * duration);
-        const value = hours ? interpolateReading(hours, 'us_aqi') : null;
-        if (value === null) {
+        const value = hours ? interpolateReading(hours, measure.field) : null;
+        const [min, max] = valueDomains.get(measure.key)!;
+        if (value === null || value < min || value > max) {
             dot.setAttribute('visibility', 'hidden');
             return;
         }
         const plotHeight = chartHeight - TIME_AXIS_HEIGHT - 2 * CHART_MARGIN_Y;
-        dot.setAttribute('cy', String(CHART_MARGIN_Y + (1 - value / aqiMax) * plotHeight));
-        dot.setAttribute('fill', aqiColor(value, colorMode));
+        dot.setAttribute('cy', String(CHART_MARGIN_Y + (max - value) / (max - min) * plotHeight));
+        if (measure.key === 'aqi') dot.setAttribute('fill', aqiColor(value, colorMode));
         dot.setAttribute('visibility', 'visible');
-    }, [firstTs, lastTs, nowMs, nowX, plotWidth, allHourly, duration, chartHeight, aqiMax, colorMode]);
+    }, [firstTs, lastTs, nowMs, nowX, plotWidth, allHourly, duration, chartHeight, valueDomains, colorMode]);
 
     // Keep positionAt stable across minute ticks, so updating Now never cancels
     // an in-progress native scroll or its pending settle.
@@ -285,6 +322,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     // Every chart has the same pixels-per-hour and viewport width. Mirror the real
     // scroll position directly, not React state, and ignore the resulting follower events.
     const syncPosition = useCallback((left: number, source?: HTMLDivElement) => {
+        sharedScrollLeft.current = left;
         for (const el of getRegions()) {
             if (el !== source && Math.abs(el.scrollLeft - left) > 0.5) {
                 el.scrollLeft = left;
@@ -316,11 +354,12 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         cancelSettle();
         settleTimer.current = setTimeout(() => {
             settleTimer.current = null;
-            const ratio = plotWidth > 0 ? Math.max(0, Math.min(1, el.scrollLeft / plotWidth)) : 0;
+            const left = sharedScrollLeft.current ?? el.scrollLeft;
+            const ratio = plotWidth > 0 ? Math.max(0, Math.min(1, left / plotWidth)) : 0;
             const at = firstTs + ratio * duration;
             const ts = snapToNearbyHour(allHourly, at);
             if (ts !== at) positionAt(ts);
-            else syncPosition(el.scrollLeft, el);
+            else syncPosition(left);
             settledTime.current = ts;
             followingNow.current = false;
             setCenterTs(ts);
@@ -346,7 +385,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         };
         regions.forEach((el) => el.addEventListener('wheel', onWheel, { passive: false }));
         return () => regions.forEach((el) => el.removeEventListener('wheel', onWheel));
-    }, [hasHourly, getRegions, stopDrag, syncFromDrag, scheduleSettle]);
+    }, [hasVisibleCharts, collapsedGroups, getRegions, stopDrag, syncFromDrag, scheduleSettle]);
 
     const dayTarget = allHourly.find((point) => point.timestamp.startsWith(`${selectedDate}T12`))?.ts
         ?? allHourly.find((point) => point.timestamp.startsWith(selectedDate))?.ts;
@@ -358,7 +397,13 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
 
     useLayoutEffect(() => {
         const el = getRegions()[0];
-        if (!el || !viewportWidth) return;
+        if (!el) {
+            wasWithoutRegions.current = true;
+            return;
+        }
+        if (!viewportWidth) return;
+        const reopened = wasWithoutRegions.current;
+        wasWithoutRegions.current = false;
         const changedDay = lastLayoutDate.current !== selectedDate;
         lastLayoutDate.current = selectedDate;
         const changedZone = lastLayoutZone.current !== zoneKey;
@@ -370,6 +415,8 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
             (!changedDay || selectedByScroll) && !(changedZone && followingNow.current);
         if (changedDay && selectedByScroll && keepCenter) return;
         if (!changedDay && isDraggingOrCoasting()) return;
+        // Reopening the last hidden group must not interrupt a pending scroll settle.
+        if (reopened && !changedDay && !changedZone && settleTimer.current !== null) return;
 
         stopDrag();
         cancelSettle();
@@ -381,11 +428,27 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
             followingNow.current = isTodaySelected && isNowAvailable;
             setCenterTs(followingNow.current ? null : target);
         }
-    }, [cancelSettle, dayTarget, firstTs, hasHourly, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable, isDraggingOrCoasting, stopDrag, zoneKey, getRegions]);
+    }, [cancelSettle, dayTarget, firstTs, hasVisibleCharts, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable, isDraggingOrCoasting, stopDrag, zoneKey, getRegions]);
+
+    useLayoutEffect(() => {
+        // Mounting a collapsed group must place its graphs under the shared cursor
+        // before paint, including when the other graphs are still scrolling.
+        if (sharedScrollLeft.current !== null) syncPosition(sharedScrollLeft.current);
+    }, [collapsedGroups, syncPosition]);
 
     useLayoutEffect(() => {
         getRegions().forEach(updateMarkers);
-    }, [hasHourly, updateMarkers, viewportWidth, selectedDate, getRegions]);
+    }, [hasHourly, collapsedGroups, updateMarkers, viewportWidth, selectedDate, getRegions]);
+
+    const toggleGroup = (title: string) => {
+        stopDrag(true);
+        setCollapsedGroups(previous => {
+            const next = new Set(previous);
+            if (next.has(title)) next.delete(title);
+            else next.add(title);
+            return next;
+        });
+    };
 
     const jumpToNow = () => {
         if (!nowPoint) return;
@@ -400,7 +463,6 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
 
     const handleScroll = (event: React.UIEvent<HTMLDivElement>) => {
         const el = event.currentTarget;
-        updateMarkers(el);
         const expected = expectedScrollLeft.current.get(el);
         expectedScrollLeft.current.delete(el);
         if (expected !== undefined && Math.abs(el.scrollLeft - expected) < 1) return;
@@ -457,48 +519,60 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                 </Box>
             )}
             <div ref={timelinesRef}>
-                {GROUPS.map(group => {
-                    const measures = group.keys.map(key => MEASURES.find(measure => measure.key === key)!);
+                {GROUPS.map((group, index) => {
+                    const measures = group.keys.map(key => MEASURE_BY_KEY.get(key)!);
+                    const collapsed = collapsedGroups.has(group.title);
+                    const panelId = `${groupId}-weather-group-${index}`;
                     return (
                         <section key={group.title} className={styles.metricGroup} aria-label={group.title}>
-                            <Typography component="h2" className={styles.groupTitle}>{group.title}</Typography>
-                            <Box className={styles.metrics}>
-                                {measures.map(measure => {
-                                    const value = currentPoint ? readingOf(currentPoint, measure.field)
-                                        : measure.key === 'wind' ? headlineWind : measure.key === 'rain' ? headlineRainChance
-                                        : measure.key === 'temp' ? headlineTemperature : null;
-                                    const color = measure.key === 'aqi' && value !== null ? aqiColor(value, colorMode) : measure.color;
-                                    return (
-                                        <Box key={measure.key} className={styles.metric}>
-                                            <Typography className={styles.metricLabel}>
-                                                <span className={styles.swatch} style={{ background: color }} aria-hidden="true" />
-                                                {measure.label.toUpperCase()}
-                                            </Typography>
-                                            <Typography className={styles.metricValue}>
-                                                {value === null ? <Unavailable /> : <>{Number(value.toFixed(measure.decimals))}<small>{measure.unit}</small></>}
-                                            </Typography>
-                                        </Box>
-                                    );
-                                })}
-                                {group.daylight && <>
-                                    <Box className={styles.metric}>
-                                        <Typography className={styles.metricLabel}>SUNRISE</Typography>
-                                        <Typography className={styles.metricValue}>{clockTime(sunrise)}</Typography>
+                            <Typography component="h2" className={styles.groupTitle}>
+                                <button type="button" className={styles.groupToggle} aria-expanded={!collapsed}
+                                    aria-controls={panelId} onClick={() => toggleGroup(group.title)}>
+                                    <span>{group.title}</span>
+                                    <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
+                                </button>
+                            </Typography>
+                            <div id={panelId} hidden={collapsed}>
+                                {!collapsed && <>
+                                    <Box className={styles.metrics}>
+                                        {measures.map(measure => {
+                                            const value = currentPoint ? readingOf(currentPoint, measure.field)
+                                                : measure.key === 'wind' ? headlineWind : measure.key === 'rain' ? headlineRainChance
+                                                : measure.key === 'temp' ? headlineTemperature : null;
+                                            const color = measure.key === 'aqi' && value !== null ? aqiColor(value, colorMode) : measure.color;
+                                            return (
+                                                <Box key={measure.key} className={styles.metric}>
+                                                    <Typography className={styles.metricLabel}>
+                                                        <span className={styles.swatch} style={{ background: color }} aria-hidden="true" />
+                                                        {measure.label.toUpperCase()}
+                                                    </Typography>
+                                                    <Typography className={styles.metricValue}>
+                                                        {value === null ? <Unavailable /> : <>{Number(value.toFixed(measure.decimals))}<small>{measure.unit}</small></>}
+                                                    </Typography>
+                                                </Box>
+                                            );
+                                        })}
+                                        {group.daylight && <>
+                                            <Box className={styles.metric}>
+                                                <Typography className={styles.metricLabel}>SUNRISE</Typography>
+                                                <Typography className={styles.metricValue}>{clockTime(sunrise)}</Typography>
+                                            </Box>
+                                            <Box className={styles.metric}>
+                                                <Typography className={styles.metricLabel}>SUNSET</Typography>
+                                                <Typography className={styles.metricValue}>{clockTime(sunset)}</Typography>
+                                            </Box>
+                                        </>}
                                     </Box>
-                                    <Box className={styles.metric}>
-                                        <Typography className={styles.metricLabel}>SUNSET</Typography>
-                                        <Typography className={styles.metricValue}>{clockTime(sunset)}</Typography>
-                                    </Box>
+                                    {hasHourly && measures.map(measure => (
+                                        <WeatherMetricChart key={measure.key} measure={measure} data={allHourly}
+                                            chartHeight={chartHeight} chartWidth={viewportWidth > 0 ? chartWidth : Math.max(plotWidth, HOUR_WIDTH)}
+                                            inset={duration > 0 ? inset : 0} domain={domain}
+                                            nowMs={nowMs} nowPoint={nowPoint} currentPoint={currentPoint}
+                                            yDomain={valueDomains.get(measure.key)!}
+                                            onScroll={handleScroll} onPress={stopDrag} dragHandlers={dragHandlers} />
+                                    ))}
                                 </>}
-                            </Box>
-                            {hasHourly && measures.map(measure => (
-                                <WeatherMetricChart key={measure.key} measure={measure} data={allHourly}
-                                    chartHeight={chartHeight} chartWidth={viewportWidth > 0 ? chartWidth : Math.max(plotWidth, HOUR_WIDTH)}
-                                    inset={duration > 0 ? inset : 0} domain={domain}
-                                    nowMs={nowMs} nowPoint={nowPoint} currentPoint={currentPoint}
-                                    aqiMax={aqiMax}
-                                    onScroll={handleScroll} onPress={stopDrag} dragHandlers={dragHandlers} />
-                            ))}
+                            </div>
                         </section>
                     );
                 })}
@@ -517,7 +591,7 @@ interface MetricChartProps {
     nowMs: number;
     nowPoint: HourlyPoint | null;
     currentPoint: HourlyPoint | null;
-    aqiMax: number;
+    yDomain: ValueDomain;
     onScroll: (event: React.UIEvent<HTMLDivElement>) => void;
     onPress: (shouldSettle?: boolean) => void;
     dragHandlers: ReturnType<typeof useTimelineDrag>['handlers'];
@@ -525,7 +599,7 @@ interface MetricChartProps {
 
 const WeatherMetricChart: React.FC<MetricChartProps> = ({
     measure, data, chartHeight, chartWidth, inset, domain, nowMs, nowPoint, currentPoint,
-    aqiMax, onScroll, onPress, dragHandlers,
+    yDomain, onScroll, onPress, dragHandlers,
 }) => {
     const theme = useTheme();
     const [markerOverlay, setMarkerOverlay] = useState<SVGSVGElement | null>(null);
@@ -572,7 +646,7 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                                 <defs>
                                     <linearGradient id={gradientId} gradientUnits="userSpaceOnUse"
                                         x1={0} x2={0} y1={chartHeight - CHART_MARGIN_Y - TIME_AXIS_HEIGHT} y2={CHART_MARGIN_Y}>
-                                        {aqiGradientStops(aqiMax, mode).map(({ offset, color }, index) => (
+                                        {aqiGradientStops(yDomain[1], mode).map(({ offset, color }, index) => (
                                             <stop key={index} offset={offset} stopColor={color} />
                                         ))}
                                     </linearGradient>
@@ -583,8 +657,7 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                                 ticks={data.filter((_, index) => index % 2 === 0).map(point => point.ts)}
                                 tickFormatter={value => moment.utc(value).format('h A')}
                                 tick={{ fill: theme.palette.text.secondary, fontSize: 11 }} />
-                            <YAxis yAxisId={measure.key} domain={liveAqi ? [0, aqiMax] : measure.domain as [number, number]}
-                                allowDataOverflow={liveAqi} hide />
+                            <YAxis yAxisId={measure.key} domain={yDomain} allowDataOverflow hide />
                             {data.filter(point => point.timestamp.slice(11, 13) === '00').map(point => (
                                 <ReferenceLine yAxisId={measure.key} key={point.timestamp} x={point.ts} stroke={theme.palette.divider}
                                     label={{ value: moment.utc(point.timestamp).format('ddd M/D'), position: 'insideTopLeft', fontSize: 11, fill: theme.palette.text.secondary }} />
@@ -594,7 +667,7 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                                     stroke="#d32f2f" strokeWidth={2} strokeDasharray="4 3"
                                     label={{ value: 'Now', position: 'insideTopRight', fontSize: 11, fontWeight: 700, fill: '#d32f2f' }} />
                             )}
-                            <Line yAxisId={measure.key} type={liveAqi ? "linear" : "monotone"} dataKey={measure.field} stroke={liveAqi ? `url(#${gradientId})` : measure.color}
+                            <Line yAxisId={measure.key} type="linear" dataKey={measure.field} stroke={liveAqi ? `url(#${gradientId})` : measure.color}
                                 strokeWidth={measure.width ?? 2} dot={false} isAnimationActive={false} />
                             {nowValue !== null && (
                                 <ReferenceDot yAxisId={measure.key} x={nowMs} y={nowValue}
@@ -611,14 +684,6 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                                     )}
                                 />
                             )}
-                            {!liveAqi && currentPoint && currentValue !== null && markerOverlay && (
-                                <ReferenceDot yAxisId={measure.key} x={currentPoint.ts} y={currentValue}
-                                    shape={({ cy }: { cy?: number }) => createPortal(
-                                        <circle cx="50%" cy={cy} r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />,
-                                        markerOverlay
-                                    )}
-                                />
-                            )}
                         </LineChart>
                     </div>
                 </Box>
@@ -630,8 +695,8 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                     </Box>
                 )}
                 <svg ref={setMarkerOverlay} aria-hidden="true" className={styles.markerOverlay} height={chartHeight}>
-                    {liveAqi && <circle data-aqi-cursor="" cx="50%" cy={0} visibility="hidden"
-                        r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />}
+                    <circle data-weather-cursor={measure.key} data-aqi-cursor={liveAqi ? "" : undefined}
+                        cx="50%" cy={0} visibility="hidden" r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />
                 </svg>
             </Box>
         </div>
