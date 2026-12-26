@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useEffect, useState, useLayoutEffect, useRef, useMemo, useCallback, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { Box, Button, Typography } from '@mui/material';
 import moment from 'moment';
@@ -6,6 +6,7 @@ import { locationWallTime, type WeatherTimeZone } from './weatherTime';
 import styles from './weatherCard.module.css';
 import { useTimelineDrag } from './useTimelineDrag';
 import { weatherCodeIcons } from './weatherCodeMapping';
+import { AQI_BANDS, aqiColor, aqiGradientStops } from './aqiColors';
 import {
     LineChart,
     Line,
@@ -82,7 +83,7 @@ const MEASURES: Measure[] = [
     { key: 'pressure', field: 'surface_pressure', label: 'Pressure', unit: ' hPa', color: '#6d4c41', decimals: 0, domain: ['auto', 'auto'] },
     { key: 'radiation', field: 'shortwave_radiation', label: 'Solar radiation', unit: ' W/m²', color: '#f9a825', decimals: 0, domain: [0, atLeast(100, 100)] },
     { key: 'visibility', field: 'visibility', label: 'Visibility', unit: ' mi', color: '#43a047', decimals: 1, domain: [0, atLeast(5, 5)], scale: 1 / 1609.344 },
-    { key: 'aqi', field: 'us_aqi', label: 'Air quality (US AQI)', unit: '', color: '#e91e63', decimals: 0, domain: [0, aqiUpperBound] },
+    { key: 'aqi', field: 'us_aqi', label: 'Air quality (US AQI)', unit: '', color: '#787878', decimals: 0, domain: [0, aqiUpperBound], width: 3 },
 ];
 // Group related readings, but give each metric its own independent value scale.
 const GROUPS: { title: string; keys: MeasureKey[]; daylight?: boolean }[] = [
@@ -179,6 +180,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     // Date last chosen by scrolling the chart; the chart must not re-center on it.
     const scrollSelectedDate = useRef<string | null>(null);
     const theme = useTheme();
+    const colorMode = theme.palette.mode;
     const mobile = useMediaQuery('(max-width:680px)');
     const dayName = moment.utc(time).format('dddd');
     const fullDate = moment.utc(time).format('LL');
@@ -271,8 +273,9 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         }
         const plotHeight = chartHeight - TIME_AXIS_HEIGHT - 2 * CHART_MARGIN_Y;
         dot.setAttribute('cy', String(CHART_MARGIN_Y + (1 - value / aqiMax) * plotHeight));
+        dot.setAttribute('fill', aqiColor(value, colorMode));
         dot.setAttribute('visibility', 'visible');
-    }, [firstTs, lastTs, nowMs, nowX, plotWidth, allHourly, duration, chartHeight, aqiMax]);
+    }, [firstTs, lastTs, nowMs, nowX, plotWidth, allHourly, duration, chartHeight, aqiMax, colorMode]);
 
     // Keep positionAt stable across minute ticks, so updating Now never cancels
     // an in-progress native scroll or its pending settle.
@@ -464,10 +467,11 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                                     const value = currentPoint ? readingOf(currentPoint, measure.field)
                                         : measure.key === 'wind' ? headlineWind : measure.key === 'rain' ? headlineRainChance
                                         : measure.key === 'temp' ? headlineTemperature : null;
+                                    const color = measure.key === 'aqi' && value !== null ? aqiColor(value, colorMode) : measure.color;
                                     return (
                                         <Box key={measure.key} className={styles.metric}>
                                             <Typography className={styles.metricLabel}>
-                                                <span className={styles.swatch} style={{ background: measure.color }} aria-hidden="true" />
+                                                <span className={styles.swatch} style={{ background: color }} aria-hidden="true" />
                                                 {measure.label.toUpperCase()}
                                             </Typography>
                                             <Typography className={styles.metricValue}>
@@ -528,15 +532,29 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
     const nowValue = nowPoint ? readingOf(nowPoint, measure.field) : null;
     const currentValue = currentPoint ? readingOf(currentPoint, measure.field) : null;
     const liveAqi = measure.key === 'aqi';
+    const gradientId = `aqi-severity-${useId()}`;
+    const mode = theme.palette.mode;
+    const nowColor = liveAqi && nowValue !== null ? aqiColor(nowValue, mode) : measure.color;
+    const currentColor = liveAqi && currentValue !== null ? aqiColor(currentValue, mode) : measure.color;
     const hasReadings = data.some(point => readingOf(point, measure.field) !== null);
 
     return (
         <div className={styles.metricChart}>
             <Typography component="h3" className={styles.metricChartTitle}>
-                <span className={styles.swatch} style={{ background: measure.color }} aria-hidden="true" />
+                <span className={styles.swatch} style={{ background: currentColor }} aria-hidden="true" />
                 {measure.label}{measure.unit && <small> ({measure.unit.trim()})</small>}
                 {!hasReadings && <small className={styles.noReadings}> · No hourly readings</small>}
             </Typography>
+            {liveAqi && (
+                <ul aria-label="US AQI color scale" className={styles.aqiLegend}>
+                    {AQI_BANDS.map(band => (
+                        <li key={band.range}>
+                            <span className={styles.swatch} style={{ background: band[mode] }} aria-hidden="true" />
+                            {band.range} {band.label}
+                        </li>
+                    ))}
+                </ul>
+            )}
             <Box className={styles.timelineStage}>
                 <Box data-weather-timeline={measure.key}
                     role="region" aria-label={`Hourly ${measure.label.toLowerCase()}, scroll to change day`}
@@ -550,6 +568,16 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                     <div className={styles.timelineDragSurface} {...dragHandlers}>
                         <LineChart width={chartWidth} height={chartHeight} data={data}
                             margin={{ top: CHART_MARGIN_Y, bottom: CHART_MARGIN_Y, left: inset, right: inset }}>
+                            {liveAqi && (
+                                <defs>
+                                    <linearGradient id={gradientId} gradientUnits="userSpaceOnUse"
+                                        x1={0} x2={0} y1={chartHeight - CHART_MARGIN_Y - TIME_AXIS_HEIGHT} y2={CHART_MARGIN_Y}>
+                                        {aqiGradientStops(aqiMax, mode).map(({ offset, color }, index) => (
+                                            <stop key={index} offset={offset} stopColor={color} />
+                                        ))}
+                                    </linearGradient>
+                                </defs>
+                            )}
                             <CartesianGrid strokeDasharray="3 3" stroke={theme.palette.divider} />
                             <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow height={TIME_AXIS_HEIGHT}
                                 ticks={data.filter((_, index) => index % 2 === 0).map(point => point.ts)}
@@ -566,17 +594,17 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
                                     stroke="#d32f2f" strokeWidth={2} strokeDasharray="4 3"
                                     label={{ value: 'Now', position: 'insideTopRight', fontSize: 11, fontWeight: 700, fill: '#d32f2f' }} />
                             )}
-                            <Line yAxisId={measure.key} type={liveAqi ? "linear" : "monotone"} dataKey={measure.field} stroke={measure.color}
+                            <Line yAxisId={measure.key} type={liveAqi ? "linear" : "monotone"} dataKey={measure.field} stroke={liveAqi ? `url(#${gradientId})` : measure.color}
                                 strokeWidth={measure.width ?? 2} dot={false} isAnimationActive={false} />
                             {nowValue !== null && (
                                 <ReferenceDot yAxisId={measure.key} x={nowMs} y={nowValue}
                                     shape={({ cx, cy }: { cx?: number; cy?: number }) => (
                                         <>
                                             <circle className={styles.onChartNow} cx={cx} cy={cy}
-                                                r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />
+                                                r={5} fill={nowColor} stroke="#fff" strokeWidth={2} />
                                             {markerOverlay && createPortal(
                                                 <circle className={styles.pinnedNowDot} cx={3} cy={cy}
-                                                    r={5} fill={measure.color} stroke="#fff" strokeWidth={2} />,
+                                                    r={5} fill={nowColor} stroke="#fff" strokeWidth={2} />,
                                                 markerOverlay
                                             )}
                                         </>

@@ -392,3 +392,22 @@
 .timelineStage[data-now-pinned='true'] .pinnedNowDot {
   visibility: visible;
 }
+
+.aqiLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  font-size: 0.7rem;
+}
+
+.aqiLegend li {
+  display: flex;
+  align-items: center;
+}
+
+.aqiLegend .swatch {
+  margin-right: 4px;
+}
