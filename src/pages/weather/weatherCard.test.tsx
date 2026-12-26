@@ -278,6 +278,33 @@ describe('WeatherCard', () => {
       expect(document.querySelectorAll('.recharts-yAxis')).toHaveLength(0)
     })
 
+    it('lists every measurement by name only when its category is collapsed', () => {
+      renderCard(forecast())
+      const groups = [
+        ['Temperature & moisture', 'Temperature · Dew point · Humidity'],
+        ['Precipitation', 'Rain chance · Precipitation · Snowfall'],
+        ['Wind', 'Wind · Wind gusts · Wind direction'],
+        ['Sky & daylight', 'Cloud cover · Solar radiation · Visibility · Sunrise · Sunset'],
+        ['Atmosphere & air quality', 'Pressure · Air quality (US AQI)'],
+      ]
+      for (const [name, names] of groups) {
+        const toggle = screen.getByRole('button', { name })
+        const region = screen.getByRole('region', { name })
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+        expect(within(region).queryByText(names)).not.toBeInTheDocument()
+        fireEvent.click(toggle)
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        expect(toggle).toHaveAccessibleDescription(names)
+        expect(within(region).getByText(names)).toBeVisible()
+      }
+      const sky = screen.getByRole('button', { name: 'Sky & daylight' })
+      fireEvent.click(sky)
+      expect(sky).not.toHaveAttribute('aria-describedby')
+      expect(screen.queryByText(groups[3][1])).not.toBeInTheDocument()
+      expect(screen.getByText('SUNRISE')).toBeVisible()
+      expect(screen.getByText(groups[4][1])).toBeVisible()
+    })
+
     it('paints rising and falling AQI with a gradient in chart coordinates and labels all bands', () => {
       const hourly = hourlyFor('2026-03-10')
       hourly.extra.us_aqi = [0, 350, 0]

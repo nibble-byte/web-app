@@ -523,15 +523,22 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                     const measures = group.keys.map(key => MEASURE_BY_KEY.get(key)!);
                     const collapsed = collapsedGroups.has(group.title);
                     const panelId = `${groupId}-weather-group-${index}`;
+                    const previewId = `${panelId}-preview`;
                     return (
                         <section key={group.title} className={styles.metricGroup} aria-label={group.title}>
                             <Typography component="h2" className={styles.groupTitle}>
                                 <button type="button" className={styles.groupToggle} aria-expanded={!collapsed}
-                                    aria-controls={panelId} onClick={() => toggleGroup(group.title)}>
+                                    aria-controls={panelId} aria-describedby={collapsed ? previewId : undefined}
+                                    onClick={() => toggleGroup(group.title)}>
                                     <span>{group.title}</span>
                                     <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
                                 </button>
                             </Typography>
+                            {collapsed && (
+                                <p id={previewId} className={styles.collapsedMeasureNames}>
+                                    {[...measures.map(measure => measure.label), ...(group.daylight ? ['Sunrise', 'Sunset'] : [])].join(' · ')}
+                                </p>
+                            )}
                             <div id={panelId} hidden={collapsed}>
                                 {!collapsed && <>
                                     <Box className={styles.metrics}>

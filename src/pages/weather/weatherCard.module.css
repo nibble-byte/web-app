@@ -432,3 +432,11 @@
   outline-offset: 3px;
   border-radius: 2px;
 }
+
+.collapsedMeasureNames {
+  margin: 2px 0 0;
+  color: var(--card-muted);
+  font-size: 0.78rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
