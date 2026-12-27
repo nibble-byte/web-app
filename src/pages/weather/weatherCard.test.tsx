@@ -291,9 +291,17 @@ describe('WeatherCard', () => {
         const toggle = screen.getByRole('button', { name })
         const region = screen.getByRole('region', { name })
         expect(toggle).toHaveAttribute('aria-expanded', 'true')
+        const arrow = toggle.firstElementChild!
+        expect(arrow.tagName.toLowerCase()).toBe('svg')
+        expect(arrow).toHaveAttribute('width', '28')
+        expect(arrow).toHaveAttribute('height', '28')
+        expect(arrow).toHaveAttribute('aria-hidden', 'true')
+        expect(arrow.querySelector('path')).toHaveAttribute('d', 'M5 8 L19 8 L12 19 Z')
+        expect(arrow.nextElementSibling).toHaveTextContent(name)
         expect(within(region).queryByText(names)).not.toBeInTheDocument()
         fireEvent.click(toggle)
         expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        expect(arrow.querySelector('path')).toHaveAttribute('d', 'M8 5 L19 12 L8 19 Z')
         expect(toggle).toHaveAccessibleDescription(names)
         expect(within(region).getByText(names)).toBeVisible()
       }

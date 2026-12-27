@@ -415,7 +415,7 @@
 .groupToggle {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   width: 100%;
   padding: 4px 0;
@@ -427,6 +427,10 @@
   cursor: pointer;
 }
 
+.groupToggleArrow {
+  flex: none;
+}
+
 .groupToggle:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 3px;
@@ -435,6 +439,7 @@
 
 .collapsedMeasureNames {
   margin: 2px 0 0;
+  margin-inline-start: 36px;
   color: var(--card-muted);
   font-size: 0.78rem;
   line-height: 1.45;
