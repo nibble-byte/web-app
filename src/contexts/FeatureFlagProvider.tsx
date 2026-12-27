@@ -1,5 +1,6 @@
-import { createContext, ReactNode, useContext } from 'react';
+import { ReactNode } from 'react';
 import { getFeatureFlags } from '../api/featureFlags';
+import { FeatureFlagObjectContext } from './featureFlagContext';
 
 interface FeatureFlag {
   feature: {
@@ -7,12 +8,6 @@ interface FeatureFlag {
   };
   enabled: boolean;
 }
-
-interface FeatureFlagObjectContextType {
-  featureFlagObject: Record<string, boolean>;
-}
-
-const FeatureFlagObjectContext = createContext<FeatureFlagObjectContextType | undefined>(undefined);
 
 interface FeatureFlagObjectProviderProps {
   children: ReactNode;
@@ -36,7 +31,7 @@ export const FeatureFlagProvider: React.FC<FeatureFlagObjectProviderProps> = ({ 
   // Start fetching flags
   fetchFlags();
 
-  const contextValue: FeatureFlagObjectContextType = {
+  const contextValue = {
     featureFlagObject: {},
   };
 
@@ -45,12 +40,4 @@ export const FeatureFlagProvider: React.FC<FeatureFlagObjectProviderProps> = ({ 
       {children}
     </FeatureFlagObjectContext.Provider>
   );
-};
-
-export const useFeatureFlagObjectContext = (): FeatureFlagObjectContextType => {
-  const context = useContext(FeatureFlagObjectContext);
-  if (context === undefined) {
-    throw new Error('useFeatureFlagObjectContext must be used within a FeatureFlagObjectProvider');
-  }
-  return context;
 };
