@@ -530,8 +530,11 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                                 <button type="button" className={styles.groupToggle} aria-expanded={!collapsed}
                                     aria-controls={panelId} aria-describedby={collapsed ? previewId : undefined}
                                     onClick={() => toggleGroup(group.title)}>
+                                    <svg className={styles.groupToggleArrow} aria-hidden="true" focusable="false"
+                                        width={28} height={28} viewBox="0 0 24 24">
+                                        <path fill="currentColor" d={collapsed ? 'M8 5 L19 12 L8 19 Z' : 'M5 8 L19 8 L12 19 Z'} />
+                                    </svg>
                                     <span>{group.title}</span>
-                                    <span aria-hidden="true">{collapsed ? '▸' : '▾'}</span>
                                 </button>
                             </Typography>
                             {collapsed && (
