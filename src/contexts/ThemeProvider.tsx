@@ -1,11 +1,5 @@
-import { createContext, ReactNode, useState, ChangeEvent, useContext } from 'react';
-
-interface ThemeContextType {
-  isDarkMode: boolean;
-  handleThemeChange: (event: ChangeEvent<HTMLInputElement>) => void;
-}
-
-const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
+import { ChangeEvent, ReactNode, useState } from 'react';
+import { ThemeContext } from './themeContext';
 
 interface ThemeProviderProps {
   children: ReactNode;
@@ -18,7 +12,7 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
     setIsDarkMode(event.target.checked);
   };
 
-  const contextValue: ThemeContextType = {
+  const contextValue = {
     isDarkMode,
     handleThemeChange,
   };
@@ -28,12 +22,4 @@ export const ThemeProvider: React.FC<ThemeProviderProps> = ({ children }) => {
       {children}
     </ThemeContext.Provider>
   );
-};
-
-export const useTheme = (): ThemeContextType => {
-  const context = useContext(ThemeContext);
-  if (context === undefined) {
-    throw new Error('useTheme must be used within a ThemeProvider');
-  }
-  return context;
 };

@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import WeatherCard, { interpolateAt, SCROLL_SETTLE_MS } from './weatherCard'
+import WeatherCard from './weatherCard'
+import { interpolateAt, SCROLL_SETTLE_MS } from './weatherCardUtils'
 import { AQI_BANDS } from './aqiColors'
 import {
   DailyForecast,
@@ -200,14 +201,14 @@ describe('WeatherCard', () => {
 
     it('blends between the surrounding hours by the minute', () => {
       const at = new Date(2026, 2, 10, 1, 30).getTime()
-      expect(interpolateAt(points, at)?.temperature).toBeCloseTo(55)
-      expect(interpolateAt(points, at)?.rainChance).toBeNull()
+      expect(interpolateAt(points, at, ['temperature', 'rainChance'])?.temperature).toBeCloseTo(55)
+      expect(interpolateAt(points, at, ['temperature', 'rainChance'])?.rainChance).toBeNull()
     })
 
     it('returns the exact reading on the hour and null outside the data', () => {
       const on = new Date(2026, 2, 10, 3).getTime()
-      expect(interpolateAt(points, on)?.temperature).toBe(70)
-      expect(interpolateAt(points, on - 3 * 3600000)).toBeNull()
+      expect(interpolateAt(points, on, ['temperature', 'rainChance'])?.temperature).toBe(70)
+      expect(interpolateAt(points, on - 3 * 3600000, ['temperature', 'rainChance'])).toBeNull()
     })
   })
 

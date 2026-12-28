@@ -9,8 +9,8 @@ import {
 } from '@mui/material'
 import styles from './navigationPanel.module.css'
 import { PageEnum } from '../constants/mapped-enums'
-import { useTheme } from '../contexts/ThemeProvider'
-import { useNavigation } from '../contexts/NavigationProvider'
+import { useTheme } from '../contexts/themeContext'
+import { useNavigation } from '../contexts/navigationContext'
 
 type NavigationLayout = 'top' | 'sidebar'
 

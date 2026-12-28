@@ -8,6 +8,14 @@ import { useTimelineDrag } from './useTimelineDrag';
 import { weatherCodeIcons } from './weatherCodeMapping';
 import { AQI_BANDS, aqiColor, aqiGradientStops } from './aqiColors';
 import {
+    HourlyPoint,
+    interpolateAt,
+    interpolateReading,
+    readingOf,
+    SCROLL_SETTLE_MS,
+    surroundingHours,
+} from './weatherCardUtils';
+import {
     LineChart,
     Line,
     CartesianGrid,
@@ -33,7 +41,6 @@ interface WeatherCardProps {
 
 const HOUR_WIDTH = 44;
 const HOUR_MS = 3_600_000;
-export const SCROLL_SETTLE_MS = 180;
 const SNAP_WINDOW_MS = 10 * 60_000;
 const MARKER_EDGE_INSET = 2;
 const CHART_MARGIN_Y = 5;
@@ -101,18 +108,6 @@ const COMPACT_CHART_HEIGHT = 125;
 // Room for the horizontal scrollbar so the vertical axis never overflows.
 const SCROLLBAR_ALLOWANCE = 16;
 
-type HourlyPoint = {
-    timestamp: string;
-    ts: number;
-    time: string;
-    [field: string]: number | string | null | undefined;
-};
-
-const readingOf = (point: HourlyPoint, field: string): number | null => {
-    const value = point[field];
-    return typeof value === 'number' && Number.isFinite(value) ? value : null;
-};
-
 // Resolve each chart's numeric domain once per loaded data set. The line and live
 // overlay must share the exact same scale (including dynamic and negative readings).
 const valueDomain = (measure: Measure, points: HourlyPoint[]): ValueDomain => {
@@ -138,38 +133,6 @@ const valueDomain = (measure: Measure, points: HourlyPoint[]): ValueDomain => {
         return [min - padding, max + padding];
     }
     return max === min ? [min - 1, max + 1] : [min, max];
-};
-
-// Find the adjacent hours in logarithmic time, even when a long history is loaded.
-const surroundingHours = (points: HourlyPoint[], at: number) => {
-    if (points.length === 0 || at < points[0].ts || at > points[points.length - 1].ts) return null;
-    let lo = 0;
-    let hi = points.length - 1;
-    while (lo < hi) {
-        const mid = Math.floor((lo + hi) / 2);
-        if (points[mid].ts < at) lo = mid + 1;
-        else hi = mid;
-    }
-    const b = points[lo];
-    const a = points[Math.max(0, lo - (b.ts === at ? 0 : 1))];
-    return { a, b, ratio: b.ts === a.ts ? 0 : (at - a.ts) / (b.ts - a.ts) };
-};
-
-const interpolateReading = (hours: NonNullable<ReturnType<typeof surroundingHours>>, field: string) => {
-    const x = readingOf(hours.a, field);
-    const y = readingOf(hours.b, field);
-    return x === null || y === null ? null : x + (y - x) * hours.ratio;
-};
-
-// Linear interpolation of every measure at `at` (ms); a measure is null when either neighbouring hour has no reading.
-export const interpolateAt = (points: HourlyPoint[], at: number): HourlyPoint | null => {
-    const hours = surroundingHours(points, at);
-    if (!hours) return null;
-    const result: HourlyPoint = { timestamp: '', ts: at, time: moment.utc(at).format('h:mm A') };
-    for (const { field } of MEASURES) {
-        result[field] = interpolateReading(hours, field);
-    }
-    return result;
 };
 
 const Unavailable: React.FC = () => <span role="img" aria-label="Unavailable">—</span>;
@@ -264,7 +227,8 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const valueDomains = useMemo(() => new Map(
         MEASURES.map(measure => [measure.key, valueDomain(measure, allHourly)])
     ), [allHourly]);
-    const nowPoint = interpolateAt(allHourly, nowMs);
+    const measureFields = MEASURES.map(({ field }) => field);
+    const nowPoint = interpolateAt(allHourly, nowMs, measureFields);
     const nowX = inset + (duration > 0 ? (nowMs - firstTs) / duration * plotWidth : 0);
     const [centerTs, setCenterTs] = useState<number | null>(null);
     useLayoutEffect(() => {
@@ -470,7 +434,9 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         if (!isDraggingOrCoasting()) scheduleSettle(el);
     };
 
-    const centerPoint = centerTs !== null ? interpolateAt(allHourly, centerTs) : null;
+    const centerPoint = centerTs !== null
+        ? interpolateAt(allHourly, centerTs, measureFields)
+        : null;
     const currentPoint = centerPoint ?? (isTodaySelected ? nowPoint : null);
     const headlineTemperature = currentPoint ? readingOf(currentPoint, 'temperature') : temperature_2m_max;
     const headlineWind = currentPoint ? readingOf(currentPoint, 'wind') : windspeed_10m_max;
