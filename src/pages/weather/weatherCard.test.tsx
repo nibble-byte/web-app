@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import WeatherCard from './weatherCard'
@@ -504,6 +505,76 @@ describe('WeatherCard', () => {
         expect(screen.getByText('NOW')).toBeInTheDocument()
       })
 
+      it('updates the same floating date immediately across midnight in both directions, then settles the selected day', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
+        const onSelectDate = vi.fn()
+        const region = renderScrollable(onSelectDate)
+        const heading = screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' })
+        const date = heading.querySelector('time')!
+        const midnight = 24 * 44
+        const scrollTo = (left: number, chart = region) => {
+          chart.scrollLeft = left
+          fireEvent.scroll(chart)
+        }
+
+        scrollTo(midnight - 1)
+        expect(date).toHaveAttribute('datetime', '2026-03-09')
+        expect(heading).toHaveTextContent('Monday, March 9, 2026')
+        expect(onSelectDate).not.toHaveBeenCalled()
+
+        scrollTo(midnight, screen.getByRole('region', { name: /^Hourly wind, /i }))
+        expect(date).toHaveAttribute('datetime', '2026-03-10')
+        expect(heading).toHaveTextContent('Tuesday, March 10, 2026')
+        expect(onSelectDate).not.toHaveBeenCalled()
+
+        scrollTo(midnight - 20)
+        expect(screen.getByRole('heading', { name: 'Monday, March 9, 2026' })).toBe(heading)
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
+        expect(onSelectDate).not.toHaveBeenCalled()
+        act(() => vi.advanceTimersByTime(1))
+        expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
+        expect(date).toHaveAttribute('datetime', '2026-03-09')
+
+        // The final snap can itself cross midnight; the date must follow it.
+        scrollTo(midnight - 4)
+        expect(date).toHaveAttribute('datetime', '2026-03-09')
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
+        expect(region.scrollLeft).toBe(midnight)
+        expect(date).toHaveAttribute('datetime', '2026-03-10')
+      })
+
+      it('shows the directly picked day when all graphs are collapsed', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
+        const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400)
+        const Picker = () => {
+          const [date, setDate] = useState('2026-03-10')
+          return <WeatherCard forecastData={forecast({ time: date })} hourlyData={twoDays}
+            onClose={onClose} onSelectDate={setDate}
+            dayPicker={<button onClick={() => setDate('2026-03-10')}>Pick March 10</button>} />
+        }
+        try {
+          renderWithProviders(<Picker />)
+          const region = screen.getByRole('region', { name: /hourly temperature/i })
+          region.scrollLeft = 10 * 44
+          fireEvent.scroll(region)
+          act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
+          expect(screen.getByRole('heading', { name: 'Monday, March 9, 2026' })).toBeInTheDocument()
+          const toggles = ['Temperature & moisture', 'Precipitation', 'Wind', 'Sky & daylight', 'Atmosphere & air quality']
+            .map(name => screen.getByRole('button', { name }))
+          toggles.forEach(toggle => fireEvent.click(toggle))
+          expect(allTimelines()).toHaveLength(0)
+          fireEvent.click(screen.getByRole('button', { name: 'Pick March 10' }))
+          expect(screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' })).toBeInTheDocument()
+          fireEvent.click(toggles[2])
+          expect(allTimelines().every(chart => chart.scrollLeft === 25 * 44)).toBe(true)
+          expect(screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' })).toBeInTheDocument()
+        } finally {
+          width.mockRestore()
+        }
+      })
+
       it('selects the previous day only after scrolling settles', () => {
         vi.useFakeTimers()
         const onSelectDate = vi.fn()
@@ -623,6 +694,24 @@ describe('WeatherCard', () => {
         expect(onSelectDate).not.toHaveBeenCalled()
         act(() => vi.advanceTimersByTime(1600))
         expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
+      })
+
+      it('changes the floating date during swipe momentum before the debounce', () => {
+        const onSelectDate = vi.fn()
+        const { region, point } = startDragTest(onSelectDate, 'touch', 'wind')
+        region.scrollLeft = 24 * 44 - 90
+        fireEvent.scroll(region)
+        const heading = screen.getByRole('heading', { name: 'Monday, March 9, 2026' })
+        point('pointerdown', 220, 0)
+        point('pointermove', 180, 20)
+        point('pointermove', 160, 40)
+        expect(heading).toHaveTextContent('Monday, March 9, 2026')
+        expect(region.scrollLeft).toBeLessThan(24 * 44)
+        point('pointerup', 160, 45)
+        act(() => vi.advanceTimersByTime(96))
+        expect(region.scrollLeft).toBeGreaterThan(24 * 44)
+        expect(heading).toHaveTextContent('Tuesday, March 10, 2026')
+        expect(onSelectDate).not.toHaveBeenCalled()
       })
 
       it('does not turn a vertical touch into a swipe', () => {
