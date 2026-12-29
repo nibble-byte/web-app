@@ -43,6 +43,7 @@ interface WeatherCardProps {
 
 const HOUR_WIDTH = 44;
 const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 const SNAP_WINDOW_MS = 10 * 60_000;
 const MARKER_EDGE_INSET = 2;
 const CHART_MARGIN_Y = 5;
@@ -184,10 +185,9 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const theme = useTheme();
     const colorMode = theme.palette.mode;
     const mobile = useMediaQuery('(max-width:680px)');
-    const dayName = moment.utc(time).format('dddd');
-    const fullDate = moment.utc(time).format('LL');
     const iconClass = (weathercode !== null && weatherCodeIcons[weathercode]) || 'wi-na';
     const selectedDate = moment.utc(time).format('YYYY-MM-DD');
+    const previousSelectedDate = useRef(selectedDate);
     const [nowInstant, setNowInstant] = useState(() => Date.now());
     useEffect(() => {
         const timer = setInterval(() => setNowInstant(Date.now()), 60000);
@@ -250,6 +250,15 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         settleTimer.current = null;
     }, []);
     useEffect(() => cancelSettle, [cancelSettle, hasHourly]);
+    useLayoutEffect(() => {
+        // Selecting a different day directly must discard an in-flight reading,
+        // even if all charts are collapsed or the new date has no hourly data.
+        if (previousSelectedDate.current !== selectedDate && scrollSelectedDate.current !== selectedDate) {
+            cancelSettle();
+            liveCursor.set(null);
+        }
+        previousSelectedDate.current = selectedDate;
+    }, [selectedDate, cancelSettle, liveCursor]);
 
     // The real marker scrolls with the plot. Only toggle a fixed left marker when it leaves
     // the viewport; never move a clamped SVG line or update React state on a scroll event.
@@ -466,11 +475,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                 </Button>
             </Box>
             {dayPicker && <Box className={styles.dayPicker}>{dayPicker}</Box>}
-            <Box className={styles.stickyDate}>
-                <Typography component="h2" className={styles.date}>
-                    <time dateTime={selectedDate}>{dayName}, {fullDate}</time>
-                </Typography>
-            </Box>
+            <LiveDate cursor={liveCursor} selectedDate={selectedDate} hasHourly={hasHourly} />
             <Box className={styles.summary}>
                 <Box className={styles.conditions}>
                     <i className={`wi ${iconClass}`} aria-hidden="true"></i>
@@ -558,6 +563,26 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                     );
                 })}
             </div>
+        </Box>
+    );
+};
+
+// Subscribe to the calendar day, not the raw timestamp. This heading only
+// rerenders when the cursor crosses midnight, with no chart or calendar render.
+const LiveDate: React.FC<{ cursor: LiveCursor; selectedDate: string; hasHourly: boolean }> = ({
+    cursor, selectedDate, hasHourly,
+}) => {
+    const day = useSyncExternalStore(cursor.subscribe, () => {
+        const ts = cursor.getSnapshot();
+        return !hasHourly || ts === null ? null : Math.floor(ts / DAY_MS);
+    });
+    // The graph uses location wall-clock timestamps represented on a UTC axis.
+    const date = day === null ? moment.utc(selectedDate) : moment.utc(day * DAY_MS);
+    return (
+        <Box className={styles.stickyDate}>
+            <Typography component="h2" className={styles.date}>
+                <time dateTime={date.format('YYYY-MM-DD')}>{date.format('dddd, LL')}</time>
+            </Typography>
         </Box>
     );
 };
