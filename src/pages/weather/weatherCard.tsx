@@ -475,7 +475,15 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                 </Button>
             </Box>
             {dayPicker && <Box className={styles.dayPicker}>{dayPicker}</Box>}
-            <LiveDate cursor={liveCursor} selectedDate={selectedDate} hasHourly={hasHourly} />
+            <Box className={styles.stickyDate}>
+                <LiveDate cursor={liveCursor} selectedDate={selectedDate} hasHourly={hasHourly} />
+                {hasHourly && (
+                    <Button size="small" className={styles.nowButton} onClick={jumpToNow} disabled={!nowPoint} aria-label="Jump to today and now">
+                        <span className={styles.nowDot} aria-hidden="true" />
+                        Today &amp; Now
+                    </Button>
+                )}
+            </Box>
             <Box className={styles.summary}>
                 <Box className={styles.conditions}>
                     <i className={`wi ${iconClass}`} aria-hidden="true"></i>
@@ -492,13 +500,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
             </Box>
             {hasHourly && (
                 <Box className={styles.hourlySection}>
-                    <Box className={styles.chartHeader}>
-                        <Typography className={styles.chartTitle}>Hourly Weather</Typography>
-                        <Button size="small" className={styles.nowButton} onClick={jumpToNow} disabled={!nowPoint} aria-label="Jump to today and now">
-                            <span className={styles.nowDot} aria-hidden="true" />
-                            Today &amp; Now
-                        </Button>
-                    </Box>
+                    <Typography className={styles.chartTitle}>Hourly Weather</Typography>
                     <Typography className={styles.timelineHint}>
                         Drag or scroll sideways on any graph to move them all. Shift + wheel also moves through time.
                     </Typography>
@@ -579,11 +581,9 @@ const LiveDate: React.FC<{ cursor: LiveCursor; selectedDate: string; hasHourly: 
     // The graph uses location wall-clock timestamps represented on a UTC axis.
     const date = day === null ? moment.utc(selectedDate) : moment.utc(day * DAY_MS);
     return (
-        <Box className={styles.stickyDate}>
-            <Typography component="h2" className={styles.date}>
-                <time dateTime={date.format('YYYY-MM-DD')}>{date.format('dddd, LL')}</time>
-            </Typography>
-        </Box>
+        <Typography component="h2" className={styles.date}>
+            <time dateTime={date.format('YYYY-MM-DD')}>{date.format('dddd, LL')}</time>
+        </Typography>
     );
 };
 

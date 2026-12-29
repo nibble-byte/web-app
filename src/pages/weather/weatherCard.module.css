@@ -54,6 +54,10 @@
 
 /* Sticks to the page's scrolling body, and stops at the end of this card. */
 .stickyDate {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
   position: sticky;
   top: 0;
   z-index: 2;
@@ -66,6 +70,8 @@
 }
 
 .date {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 1.25rem !important;
   font-weight: 600 !important;
 }
@@ -183,21 +189,10 @@
   margin-bottom: 8px;
 }
 
-.chartHeader {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 10px;
-}
-
-.chartHeader .chartTitle {
-  margin-bottom: 0 !important;
-}
-
 .nowButton {
-  grid-column: 2;
+  justify-self: end;
   display: inline-flex !important;
+  white-space: nowrap;
   align-items: center;
   gap: 6px;
   padding: 4px 16px !important;
@@ -225,10 +220,6 @@
   height: 8px;
   border-radius: 50%;
   background: currentColor;
-}
-
-.chartTitle {
-  margin-bottom: 0 !important;
 }
 
 .chartTitle {
@@ -282,7 +273,15 @@
 
 .mobile .stickyDate {
   padding: 6px 8px;
+  gap: 6px;
   margin-bottom: 8px;
+}
+
+.mobile .nowButton {
+  padding: 4px 8px !important;
+  min-height: 34px;
+  font-size: 0.76rem !important;
+  letter-spacing: normal;
 }
 
 .mobile .date {
