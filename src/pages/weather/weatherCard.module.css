@@ -76,6 +76,14 @@
   font-weight: 600 !important;
 }
 
+.selectedTime {
+  display: inline-block;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--card-muted);
+  margin-left: 0.25em;
+}
+
 .summaryLabel,
 .metricLabel {
   color: var(--card-muted) !important;
