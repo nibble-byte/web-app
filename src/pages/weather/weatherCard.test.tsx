@@ -131,7 +131,7 @@ describe('WeatherCard', () => {
         hourlyData={hourly} timeZone={{ name: 'America/New_York' }}
         onClose={onClose} onSelectDate={onSelectDate} />
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to Now' }))
     expect(onSelectDate).toHaveBeenCalledWith('2026-12-22')
     unmount()
     renderWithProviders(<WeatherCard forecastData={forecast({ time: '2026-12-22' })}
@@ -215,7 +215,7 @@ describe('WeatherCard', () => {
 
   describe('jump to today and now', () => {
     const jump = () =>
-      screen.getByRole('button', { name: 'Jump to today and now' })
+      screen.getByRole('button', { name: 'Jump to Now' })
 
     it('selects today when it is loaded', async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -365,7 +365,7 @@ describe('WeatherCard', () => {
     it('is hidden when there is no hourly data', () => {
       renderCard(forecast(), noHourly)
       expect(screen.queryByText('Hourly Weather')).not.toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: 'Jump to today and now' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Jump to Now' })).not.toBeInTheDocument()
     })
 
     it('is hidden when hourly data only covers other days', () => {
@@ -466,7 +466,7 @@ describe('WeatherCard', () => {
           expect(allTimelines()).toHaveLength(3)
           expect(allTimelines().every(chart => chart.scrollLeft === 10 * 44 + 22)).toBe(true)
           fireEvent.click(toggles[2])
-          fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
+          fireEvent.click(screen.getByRole('button', { name: 'Jump to Now' }))
           fireEvent.click(toggles[4])
           expect(allTimelines()).toHaveLength(2)
           expect(allTimelines().every(chart => chart.scrollLeft === 25 * 44)).toBe(true)
@@ -501,15 +501,27 @@ describe('WeatherCard', () => {
         const onSelectDate = vi.fn()
         const region = renderScrollable(onSelectDate)
         const heading = screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' })
-        const button = screen.getByRole('button', { name: 'Jump to today and now' })
-        // The action shares the sticky wrapper with the live date, not the chart header.
-        expect(heading.parentElement).toBe(button.parentElement)
-        expect(button).toBeEnabled()
+        const jumpButton = () => screen.queryByRole('button', { name: 'Jump to Now' })
+        expect(jumpButton()).not.toBeInTheDocument()
         region.scrollLeft = 0
         fireEvent.scroll(region)
         expect(heading).toHaveTextContent('Monday, March 9, 2026')
-        expect(screen.getByRole('button', { name: 'Jump to today and now' })).toBe(button)
+        const button = screen.getByRole('button', { name: 'Jump to Now' })
+        expect(button).toHaveTextContent('Jump to Now')
+        expect(button).toBeVisible()
+        // The action shares the sticky wrapper with the live date, not the chart header.
+        expect(heading.parentElement).toBe(button.parentElement)
+        expect(button).toBeEnabled()
+        // Scrolling back manually hides the action before the debounce, too.
+        region.scrollLeft = 25 * 44
+        fireEvent.scroll(region)
+        expect(jumpButton()).not.toBeInTheDocument()
+        region.scrollLeft = 0
+        fireEvent.scroll(region)
+        expect(jumpButton()).toBe(button)
         fireEvent.click(button)
+        expect(jumpButton()).not.toBeInTheDocument()
+        expect(button).not.toBeVisible()
         expect(allTimelines().every(chart => chart.scrollLeft === 25 * 44)).toBe(true)
         expect(heading).toHaveTextContent('Tuesday, March 10, 2026')
         expect(screen.getByText('NOW')).toBeInTheDocument()
@@ -816,7 +828,9 @@ describe('WeatherCard', () => {
         })
         const stage = region.parentElement!
         const dot = (x: string) => stage.querySelector(`circle[cx="${x}"][fill="#187a72"]`)!
-        fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
+        region.scrollLeft = 0
+        fireEvent.scroll(region)
+        fireEvent.click(screen.getByRole('button', { name: 'Jump to Now' }))
         const cursorAtRest = dot('50%')
         const nowAtRest = dot('3')
         const y = cursorAtRest.getAttribute('cy')

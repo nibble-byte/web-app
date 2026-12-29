@@ -63,10 +63,12 @@ describe('Weather', () => {
       fireEvent.click(today)
       expect(await screen.findByText('TODAY’S CONDITIONS')).toBeInTheDocument()
       expect(screen.getByText('NOW')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Jump to Now' })).not.toBeInTheDocument()
       expect(screen.getByText('TEMPERATURE').parentElement).toHaveTextContent('50.5°F')
       fireEvent.click(screen.getByRole('button', { name: /Tuesday, March 10, high/ }))
-      fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Jump to Now' }))
       expect(screen.getByText('TODAY’S CONDITIONS')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Jump to Now' })).not.toBeInTheDocument()
       expect(screen.getByText('TEMPERATURE').parentElement).toHaveTextContent('50.5°F')
     } finally {
       vi.useRealTimers()

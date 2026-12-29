@@ -478,10 +478,8 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
             <Box className={styles.stickyDate}>
                 <LiveDate cursor={liveCursor} selectedDate={selectedDate} hasHourly={hasHourly} />
                 {hasHourly && (
-                    <Button size="small" className={styles.nowButton} onClick={jumpToNow} disabled={!nowPoint} aria-label="Jump to today and now">
-                        <span className={styles.nowDot} aria-hidden="true" />
-                        Today &amp; Now
-                    </Button>
+                    <JumpToNowButton cursor={liveCursor} nowMs={nowMs} settledTs={currentPoint?.ts ?? null}
+                        nowAvailable={isNowAvailable} onJump={jumpToNow} />
                 )}
             </Box>
             <Box className={styles.summary}>
@@ -566,6 +564,29 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                 })}
             </div>
         </Box>
+    );
+};
+
+// Subscribe only to whether the cursor is on Now, not every scroll position.
+const JumpToNowButton: React.FC<{
+    cursor: LiveCursor;
+    nowMs: number;
+    settledTs: number | null;
+    nowAvailable: boolean;
+    onJump: () => void;
+}> = ({ cursor, nowMs, settledTs, nowAvailable, onJump }) => {
+    const atNow = useSyncExternalStore(cursor.subscribe, () => {
+        const ts = cursor.getSnapshot() ?? settledTs;
+        // A rounded browser scroll position can differ by half a CSS pixel.
+        return nowAvailable && ts !== null && Math.abs(ts - nowMs) <= HOUR_MS / HOUR_WIDTH / 2 + 1;
+    });
+    return (
+        <Button size="small" className={styles.nowButton} onClick={onJump}
+            disabled={atNow || !nowAvailable} aria-hidden={atNow || undefined}
+            style={{ visibility: atNow ? 'hidden' : 'visible' }}>
+            <span className={styles.nowDot} aria-hidden="true" />
+            Jump to Now
+        </Button>
     );
 };
 
