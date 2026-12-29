@@ -624,6 +624,8 @@ describe('Weather', () => {
     expect(screen.queryByText('Daily forecast')).not.toBeInTheDocument()
     expect(screen.queryByText('Sun')).not.toBeInTheDocument()
     const strip = screen.getByRole('group', { name: 'Select a day' })
+    const dateHeading = screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' })
+    expect(within(dateHeading).getByText('Tuesday, March 10, 2026')).toHaveAttribute('datetime', '2026-03-10')
     expect(within(strip).getAllByRole('button')).toHaveLength(4)
     expect(
       within(strip).getByRole('button', { name: /March 10/ })
@@ -631,10 +633,14 @@ describe('Weather', () => {
 
     // Picking another day in the strip updates the card.
     await user.click(within(strip).getByRole('button', { name: /March 12/ }))
-    expect(screen.getByText(/Thursday, March 12, 2026/)).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Thursday, March 12, 2026' })).toBe(dateHeading)
+    expect(within(dateHeading).getByText('Thursday, March 12, 2026')).toHaveAttribute('datetime', '2026-03-12')
+    expect(screen.queryByRole('heading', { name: 'Tuesday, March 10, 2026' })).not.toBeInTheDocument()
     expect(
       within(strip).getByRole('button', { name: /March 12/ })
     ).toHaveAttribute('aria-pressed', 'true')
+    await user.click(screen.getByRole('button', { name: 'Close weather details' }))
+    expect(dateHeading).not.toBeInTheDocument()
   })
 
   describe('moving the calendar to the previous month', () => {

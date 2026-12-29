@@ -3,7 +3,9 @@
   --card-muted: #617577;
   --card-line: rgba(37, 75, 76, 0.15);
   --card-surface: rgba(255, 255, 255, 0.82);
-  overflow: hidden;
+  --card-date-surface: #f1f7f4;
+  /* Clip chart artwork without creating a nested scroll container for the date. */
+  overflow: clip;
   padding: clamp(18px, 3vw, 32px);
   border: 1px solid var(--card-line);
   border-radius: 10px;
@@ -17,6 +19,7 @@
   --card-muted: #a3b7b0;
   --card-line: rgba(223, 238, 232, 0.14);
   --card-surface: rgba(28, 48, 46, 0.92);
+  --card-date-surface: #203b38;
 }
 
 .weatherCard :global(.MuiTypography-root) {
@@ -47,6 +50,19 @@
   background: rgba(24, 122, 114, 0.12);
   color: #c28a27;
   font-size: 3.2rem;
+}
+
+/* Sticks to the page's scrolling body, and stops at the end of this card. */
+.stickyDate {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--card-line);
+  border-radius: 6px;
+  background: var(--card-date-surface);
+  box-shadow: 0 4px 12px rgba(31, 66, 58, 0.08);
 }
 
 .date {
@@ -262,6 +278,11 @@
   width: 44px;
   height: 44px;
   font-size: 1.8rem;
+}
+
+.mobile .stickyDate {
+  padding: 6px 8px;
+  margin-bottom: 8px;
 }
 
 .mobile .date {

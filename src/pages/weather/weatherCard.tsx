@@ -466,13 +466,15 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                 </Button>
             </Box>
             {dayPicker && <Box className={styles.dayPicker}>{dayPicker}</Box>}
+            <Box className={styles.stickyDate}>
+                <Typography component="h2" className={styles.date}>
+                    <time dateTime={selectedDate}>{dayName}, {fullDate}</time>
+                </Typography>
+            </Box>
             <Box className={styles.summary}>
                 <Box className={styles.conditions}>
                     <i className={`wi ${iconClass}`} aria-hidden="true"></i>
-                    <Box>
-                        <Typography className={styles.date}>{dayName}, {fullDate}</Typography>
-                        <Typography className={styles.summaryLabel}>{isTodaySelected ? 'TODAY’S CONDITIONS' : 'DAILY CONDITIONS'}</Typography>
-                    </Box>
+                    <Typography className={styles.summaryLabel}>{isTodaySelected ? 'TODAY’S CONDITIONS' : 'DAILY CONDITIONS'}</Typography>
                 </Box>
                 <Box className={styles.temperature}>
                     <LiveHeadline cursor={liveCursor} data={allHourly}
