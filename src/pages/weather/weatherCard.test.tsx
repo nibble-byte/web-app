@@ -365,6 +365,7 @@ describe('WeatherCard', () => {
     it('is hidden when there is no hourly data', () => {
       renderCard(forecast(), noHourly)
       expect(screen.queryByText('Hourly Weather')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Jump to today and now' })).not.toBeInTheDocument()
     })
 
     it('is hidden when hourly data only covers other days', () => {
@@ -497,12 +498,23 @@ describe('WeatherCard', () => {
       it('jumps every graph back to the same local now position', () => {
         vi.useFakeTimers()
         vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
-        const region = renderScrollable(vi.fn())
+        const onSelectDate = vi.fn()
+        const region = renderScrollable(onSelectDate)
+        const heading = screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' })
+        const button = screen.getByRole('button', { name: 'Jump to today and now' })
+        // The action shares the sticky wrapper with the live date, not the chart header.
+        expect(heading.parentElement).toBe(button.parentElement)
+        expect(button).toBeEnabled()
         region.scrollLeft = 0
         fireEvent.scroll(region)
-        fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
+        expect(heading).toHaveTextContent('Monday, March 9, 2026')
+        expect(screen.getByRole('button', { name: 'Jump to today and now' })).toBe(button)
+        fireEvent.click(button)
         expect(allTimelines().every(chart => chart.scrollLeft === 25 * 44)).toBe(true)
+        expect(heading).toHaveTextContent('Tuesday, March 10, 2026')
         expect(screen.getByText('NOW')).toBeInTheDocument()
+        act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
+        expect(onSelectDate).not.toHaveBeenCalled()
       })
 
       it('updates the same floating date immediately across midnight in both directions, then settles the selected day', () => {
