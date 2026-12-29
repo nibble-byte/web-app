@@ -9,7 +9,8 @@
   isolation: isolate;
   min-height: 100%;
   padding: clamp(20px, 4vw, 48px);
-  overflow: hidden;
+  /* Keep decorative artwork clipped, but let the weather date stick to the page body. */
+  overflow: clip;
   color: var(--weather-ink);
   background:
     radial-gradient(ellipse at 92% 5%, rgba(223, 181, 91, 0.24), transparent 32%),
