@@ -411,7 +411,7 @@ describe('WeatherCard', () => {
         const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400)
         try {
           const onSelectDate = vi.fn()
-          const region = renderScrollable(onSelectDate)
+          const region = renderScrollable(onSelectDate, { ...twoDays, windspeed_10m: Array.from({ length: 48 }, (_, i) => i * 2) })
           const windToggle = screen.getByRole('button', { name: 'Wind' })
           const panel = document.getElementById(windToggle.getAttribute('aria-controls')!)!
           expect(windToggle).toHaveAttribute('aria-expanded', 'true')
@@ -432,6 +432,7 @@ describe('WeatherCard', () => {
           expect(allTimelines().every(chart => chart.scrollLeft === 10 * 44 + 22)).toBe(true)
           const wind = screen.getByRole('region', { name: /^Hourly wind, /i })
           expect(wind.parentElement!.querySelector('[data-weather-cursor]')).toHaveAttribute('visibility', 'visible')
+          expect(metric('WIND')).toHaveTextContent('21 km/h')
           expect(onSelectDate).not.toHaveBeenCalled()
           act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
           expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
@@ -500,6 +501,7 @@ describe('WeatherCard', () => {
         fireEvent.scroll(region)
         fireEvent.click(screen.getByRole('button', { name: 'Jump to today and now' }))
         expect(allTimelines().every(chart => chart.scrollLeft === 25 * 44)).toBe(true)
+        expect(screen.getByText('NOW')).toBeInTheDocument()
       })
 
       it('selects the previous day only after scrolling settles', () => {
@@ -600,11 +602,14 @@ describe('WeatherCard', () => {
         const dragY = Number(dot.getAttribute('cy'))
         expect(dragY).toBeLessThan(initialY)
         expect(Number(tempDot.getAttribute('cy'))).toBeLessThan(initialTempY)
+        expect(metric('TEMPERATURE')).toHaveTextContent(`${Number((40 + 760 / 44).toFixed(1))}°F`)
         const dragTempY = Number(tempDot.getAttribute('cy'))
         point('pointerup', 160, 45)
         act(() => vi.advanceTimersByTime(96))
         const early = region.scrollLeft
         const earlyY = Number(dot.getAttribute('cy'))
+        expect(metric('TEMPERATURE')).toHaveTextContent(`${Number((40 + early / 44).toFixed(1))}°F`)
+        expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent(String(Math.round(early / 44 * 2)))
         expect(dot).toHaveAttribute('visibility', 'visible')
         expect(earlyY).toBeLessThan(dragY)
         expect(Number(tempDot.getAttribute('cy'))).toBeLessThan(dragTempY)
@@ -687,7 +692,7 @@ describe('WeatherCard', () => {
         fireEvent.scroll(region)
         expect(stage).toHaveAttribute('data-now-pinned', 'true')
         act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
-        expect(screen.getByText('NOW')).toBeInTheDocument()
+        expect(screen.getByText('Tue 12:05 PM')).toBeInTheDocument()
         expect(region.scrollLeft).toBe(36 * 44 + 4)
         expect(onSelectDate).not.toHaveBeenCalled()
 
@@ -700,7 +705,7 @@ describe('WeatherCard', () => {
         expect(onSelectDate).not.toHaveBeenCalled()
       })
 
-      it('keeps Now anchored and the cursor moving while the summary waits for settling', () => {
+      it('keeps Now anchored while the cursor and readings update before settling', () => {
         vi.useFakeTimers()
         vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
         const region = renderScrollable(vi.fn(), {
@@ -726,7 +731,9 @@ describe('WeatherCard', () => {
         expect(dot('50%')).toBe(cursorAtRest)
         expect(dot('50%')).not.toHaveAttribute('cy', y!)
         const movedY = cursorAtRest.getAttribute('cy')
-        expect(screen.getByText('NOW')).toBeInTheDocument()
+        expect(screen.getByText('Tue 12:00 PM')).toBeInTheDocument()
+        expect(metric('TEMPERATURE')).toHaveTextContent('76°F')
+        expect(screen.getByText('76°')).toBeInTheDocument()
         expect(dot('3')).toBe(nowAtRest)
         expect(dot('3')).toHaveAttribute('cy', nowY!)
 
@@ -784,7 +791,16 @@ describe('WeatherCard', () => {
         region.scrollLeft = 10 * 44 + 22
         fireEvent.scroll(region)
         assertPosition(10, 0.5)
-        expect(screen.getByText('NOW')).toBeInTheDocument()
+        expect(screen.getByText('Mon 10:30 AM')).toBeInTheDocument()
+        const readings: [string, string][] = [
+          ['TEMPERATURE', '12°F'], ['DEW POINT', '-8.5°F'], ['HUMIDITY', '22%'],
+          ['RAIN CHANCE', '21%'], ['PRECIPITATION', '0.53 in'], ['SNOWFALL', '0.84 in'],
+          ['WIND', '32 km/h'], ['WIND GUSTS', '42 km/h'], ['WIND DIRECTION', '74°'],
+          ['CLOUD COVER', '21%'], ['SOLAR RADIATION', '210 W/m²'], ['VISIBILITY', '6.5 mi'],
+          ['PRESSURE', '1010 hPa'], ['AIR QUALITY (US AQI)', '74'],
+        ]
+        for (const [label, value] of readings) expect(metric(label)).toHaveTextContent(value)
+        expect(screen.getByText('12°')).toBeInTheDocument()
         expect(onSelectDate).not.toHaveBeenCalled()
         // Scroll another graph in the other direction, before the debounce completes.
         const pressure = graphs.find(({ chart }) => chart.dataset.weatherTimeline === 'pressure')!.chart
@@ -792,9 +808,12 @@ describe('WeatherCard', () => {
         fireEvent.scroll(pressure)
         assertPosition(4, 0.25)
         act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
-        expect(screen.getByText('NOW')).toBeInTheDocument()
+        expect(screen.getByText('Mon 4:15 AM')).toBeInTheDocument()
+        expect(metric('TEMPERATURE')).toHaveTextContent('-13°F')
+        expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent('30')
         expect(onSelectDate).not.toHaveBeenCalled()
         act(() => vi.advanceTimersByTime(1))
+        expect(metric('TEMPERATURE')).toHaveTextContent('-13°F')
         assertPosition(4, 0.25)
         expect(onSelectDate).toHaveBeenCalledExactlyOnceWith('2026-03-09')
       })
@@ -808,11 +827,14 @@ describe('WeatherCard', () => {
         region.scrollLeft = 9 * 44 + 22
         fireEvent.scroll(region)
         expect(cursor('wind')).toHaveAttribute('visibility', 'hidden')
+        expect(within(metric('WIND')).getByLabelText('Unavailable')).toBeInTheDocument()
+        expect(metric('PRECIPITATION')).toHaveTextContent('0 in')
         expect(cursor('precip')).toHaveAttribute('visibility', 'visible')
         expect(cursor('temp')).toHaveAttribute('visibility', 'visible')
         region.scrollLeft = 11 * 44
         fireEvent.scroll(region)
         expect(cursor('wind')).toHaveAttribute('visibility', 'visible')
+        expect(metric('WIND')).toHaveTextContent('0 km/h')
         expect(cursor('aqi')).toHaveAttribute('visibility', 'hidden')
       })
 
@@ -851,7 +873,8 @@ describe('WeatherCard', () => {
         scrollTo(35 * 44 + 22)
         expect(Number(dot.getAttribute('cy'))).toBeCloseTo((yAt(35) + yAt(36)) / 2, 2)
         expect(dot).toHaveAttribute('fill', AQI_BANDS[3].light)
-        expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent('125')
+        expect(metric('AIR QUALITY (US AQI)')).toHaveTextContent('178')
+        expect(metric('AIR QUALITY (US AQI)').querySelector('span')).toHaveStyle({ background: AQI_BANDS[3].light })
         expect(nowDot).toHaveAttribute('cy', nowY!)
         expect(nowDot).toHaveAttribute('fill', nowColor!)
 

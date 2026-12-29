@@ -63,3 +63,24 @@ export const interpolateAt = (
   }
   return result
 }
+
+// Only the small reading displays subscribe to the live cursor. The WeatherCard
+// and the Recharts trees still receive settled state, not every scroll event.
+export const createLiveCursor = () => {
+  let timestamp: number | null = null
+  const listeners = new Set<() => void>()
+  return {
+    getSnapshot: () => timestamp,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    set: (next: number | null) => {
+      if (timestamp === next) return
+      timestamp = next
+      listeners.forEach(listener => listener())
+    },
+  }
+}
+
+export type LiveCursor = ReturnType<typeof createLiveCursor>

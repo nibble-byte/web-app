@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useLayoutEffect, useRef, useMemo, useCallback, useId } from 'react';
+import React, { useEffect, useState, useLayoutEffect, useRef, useMemo, useCallback, useId, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Box, Button, Typography } from '@mui/material';
 import moment from 'moment';
@@ -9,6 +9,8 @@ import { weatherCodeIcons } from './weatherCodeMapping';
 import { AQI_BANDS, aqiColor, aqiGradientStops } from './aqiColors';
 import {
     HourlyPoint,
+    createLiveCursor,
+    type LiveCursor,
     interpolateAt,
     interpolateReading,
     readingOf,
@@ -94,6 +96,7 @@ const MEASURES: Measure[] = [
     { key: 'visibility', field: 'visibility', label: 'Visibility', unit: ' mi', color: '#43a047', decimals: 1, domain: [0, atLeast(5, 5)], scale: 1 / 1609.344 },
     { key: 'aqi', field: 'us_aqi', label: 'Air quality (US AQI)', unit: '', color: '#787878', decimals: 0, domain: [0, aqiUpperBound], width: 3 },
 ];
+const MEASURE_FIELDS = MEASURES.map(({ field }) => field);
 const MEASURE_BY_KEY = new Map(MEASURES.map(measure => [measure.key, measure]));
 // Group related readings, but give each metric its own independent value scale.
 const GROUPS: { title: string; keys: MeasureKey[]; daylight?: boolean }[] = [
@@ -172,6 +175,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const expectedScrollLeft = useRef(new WeakMap<HTMLDivElement, number>());
     const settledTime = useRef<number | null>(null);
+    const [liveCursor] = useState(createLiveCursor);
     const lastLayoutDate = useRef<string | null>(null);
     const lastLayoutZone = useRef<string | number | null>(null);
     const followingNow = useRef(false);
@@ -227,8 +231,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     const valueDomains = useMemo(() => new Map(
         MEASURES.map(measure => [measure.key, valueDomain(measure, allHourly)])
     ), [allHourly]);
-    const measureFields = MEASURES.map(({ field }) => field);
-    const nowPoint = interpolateAt(allHourly, nowMs, measureFields);
+    const nowPoint = interpolateAt(allHourly, nowMs, MEASURE_FIELDS);
     const nowX = inset + (duration > 0 ? (nowMs - firstTs) / duration * plotWidth : 0);
     const [centerTs, setCenterTs] = useState<number | null>(null);
     useLayoutEffect(() => {
@@ -260,7 +263,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         if (stage.dataset.nowPinned !== next) stage.dataset.nowPinned = next;
 
         // Keep the cursor x fixed; move just its overlay circle to the reading at
-        // the actual scroll position. No chart or summary state changes on scroll.
+        // the actual scroll position. No React chart state changes on scroll.
         const measure = MEASURE_BY_KEY.get(el.dataset.weatherTimeline as MeasureKey);
         const dot = stage.querySelector<SVGCircleElement>('[data-weather-cursor]');
         if (!measure || !dot) return;
@@ -296,10 +299,16 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         }
     }, [getRegions]);
 
+    const publishLiveReading = useCallback((left: number) => {
+        const ratio = plotWidth > 0 ? Math.max(0, Math.min(1, left / plotWidth)) : 0;
+        liveCursor.set(firstTs + ratio * duration);
+    }, [liveCursor, firstTs, duration, plotWidth]);
+
     const syncFromDrag = useCallback((el: HTMLDivElement) => {
         expectedScrollLeft.current.set(el, el.scrollLeft);
         syncPosition(el.scrollLeft, el);
-    }, [syncPosition]);
+        publishLiveReading(el.scrollLeft);
+    }, [syncPosition, publishLiveReading]);
 
     const positionAt = useCallback((ts: number) => {
         const left = duration > 0 ? Math.max(0, Math.min(plotWidth, (ts - firstTs) / duration * plotWidth)) : 0;
@@ -326,10 +335,14 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
             else syncPosition(left);
             settledTime.current = ts;
             followingNow.current = false;
+            // Keep the snapped reading in the live store until the next deliberate
+            // reposition. Clearing it before React commits centerTs could flash
+            // the previous settled numbers for a frame.
+            liveCursor.set(ts);
             setCenterTs(ts);
             selectDateAt(ts);
         }, SCROLL_SETTLE_MS);
-    }, [allHourly, cancelSettle, duration, firstTs, plotWidth, positionAt, selectDateAt, syncPosition]);
+    }, [allHourly, cancelSettle, duration, firstTs, plotWidth, positionAt, selectDateAt, syncPosition, liveCursor]);
 
     const { isMoving: isDraggingOrCoasting, stop: stopDrag, handlers: dragHandlers } =
         useTimelineDrag(hasHourly, cancelSettle, scheduleSettle, syncFromDrag);
@@ -388,11 +401,12 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         if (target === undefined) return;
         settledTime.current = target;
         positionAt(target);
+        liveCursor.set(null);
         if (!keepCenter) {
             followingNow.current = isTodaySelected && isNowAvailable;
             setCenterTs(followingNow.current ? null : target);
         }
-    }, [cancelSettle, dayTarget, firstTs, hasVisibleCharts, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable, isDraggingOrCoasting, stopDrag, zoneKey, getRegions]);
+    }, [cancelSettle, dayTarget, firstTs, hasVisibleCharts, isTodaySelected, lastTs, positionAt, selectedDate, viewportWidth, isNowAvailable, isDraggingOrCoasting, stopDrag, zoneKey, getRegions, liveCursor]);
 
     useLayoutEffect(() => {
         // Mounting a collapsed group must place its graphs under the shared cursor
@@ -422,6 +436,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         followingNow.current = true;
         setCenterTs(null);
         positionAt(nowMs);
+        liveCursor.set(null);
         selectDateAt(nowMs);
     };
 
@@ -431,11 +446,12 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
         expectedScrollLeft.current.delete(el);
         if (expected !== undefined && Math.abs(el.scrollLeft - expected) < 1) return;
         syncPosition(el.scrollLeft, el);
+        publishLiveReading(el.scrollLeft);
         if (!isDraggingOrCoasting()) scheduleSettle(el);
     };
 
     const centerPoint = centerTs !== null
-        ? interpolateAt(allHourly, centerTs, measureFields)
+        ? interpolateAt(allHourly, centerTs, MEASURE_FIELDS)
         : null;
     const currentPoint = centerPoint ?? (isTodaySelected ? nowPoint : null);
     const headlineTemperature = currentPoint ? readingOf(currentPoint, 'temperature') : temperature_2m_max;
@@ -459,12 +475,9 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                     </Box>
                 </Box>
                 <Box className={styles.temperature}>
-                    <Box>
-                        <Typography className={styles.metricLabel}>{currentPoint ? (centerPoint ? moment.utc(currentPoint.ts).format('ddd h:mm A') : 'NOW') : 'DAILY HIGH'}</Typography>
-                        <Typography className={styles.temperatureValue}>
-                            {degrees(headlineTemperature)}
-                        </Typography>
-                    </Box>
+                    <LiveHeadline cursor={liveCursor} data={allHourly}
+                        value={headlineTemperature}
+                        label={currentPoint ? (centerPoint ? moment.utc(currentPoint.ts).format('ddd h:mm A') : 'NOW') : 'DAILY HIGH'} />
                     <Typography className={styles.temperatureRange}>
                         H {degrees(temperature_2m_max)} <span>/</span> L {degrees(temperature_2m_min)}
                     </Typography>
@@ -515,18 +528,8 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                                             const value = currentPoint ? readingOf(currentPoint, measure.field)
                                                 : measure.key === 'wind' ? headlineWind : measure.key === 'rain' ? headlineRainChance
                                                 : measure.key === 'temp' ? headlineTemperature : null;
-                                            const color = measure.key === 'aqi' && value !== null ? aqiColor(value, colorMode) : measure.color;
-                                            return (
-                                                <Box key={measure.key} className={styles.metric}>
-                                                    <Typography className={styles.metricLabel}>
-                                                        <span className={styles.swatch} style={{ background: color }} aria-hidden="true" />
-                                                        {measure.label.toUpperCase()}
-                                                    </Typography>
-                                                    <Typography className={styles.metricValue}>
-                                                        {value === null ? <Unavailable /> : <>{Number(value.toFixed(measure.decimals))}<small>{measure.unit}</small></>}
-                                                    </Typography>
-                                                </Box>
-                                            );
+                                            return <LiveMetric key={measure.key} cursor={liveCursor} data={allHourly}
+                                                measure={measure} value={value} mode={colorMode} />;
                                         })}
                                         {group.daylight && <>
                                             <Box className={styles.metric}>
@@ -543,7 +546,7 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
                                         <WeatherMetricChart key={measure.key} measure={measure} data={allHourly}
                                             chartHeight={chartHeight} chartWidth={viewportWidth > 0 ? chartWidth : Math.max(plotWidth, HOUR_WIDTH)}
                                             inset={duration > 0 ? inset : 0} domain={domain}
-                                            nowMs={nowMs} nowPoint={nowPoint} currentPoint={currentPoint}
+                                            nowMs={nowMs} nowPoint={nowPoint} currentPoint={currentPoint} liveCursor={liveCursor}
                                             yDomain={valueDomains.get(measure.key)!}
                                             onScroll={handleScroll} onPress={stopDrag} dragHandlers={dragHandlers} />
                                     ))}
@@ -557,6 +560,51 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
     );
 };
 
+interface LiveReadingProps {
+    cursor: LiveCursor;
+    data: HourlyPoint[];
+    value: number | null;
+}
+
+const useLiveReading = ({ cursor, data, value }: LiveReadingProps, field: string) => {
+    const ts = useSyncExternalStore(cursor.subscribe, cursor.getSnapshot);
+    const hours = ts === null ? null : surroundingHours(data, ts);
+    // An actual unavailable hourly reading must not fall back to a previous value.
+    return { ts, value: ts === null ? value : hours ? interpolateReading(hours, field) : null };
+};
+
+const LiveHeadline: React.FC<LiveReadingProps & { label: string }> = (props) => {
+    const { ts, value } = useLiveReading(props, 'temperature');
+    return (
+        <Box>
+            <Typography className={styles.metricLabel}>{ts === null ? props.label : moment.utc(ts).format('ddd h:mm A')}</Typography>
+            <Typography className={styles.temperatureValue}>{degrees(value)}</Typography>
+        </Box>
+    );
+};
+
+const LiveMetric: React.FC<LiveReadingProps & { measure: Measure; mode: 'light' | 'dark' }> = (props) => {
+    const { measure, mode } = props;
+    const { value } = useLiveReading(props, measure.field);
+    const color = measure.key === 'aqi' && value !== null ? aqiColor(value, mode) : measure.color;
+    return (
+        <Box className={styles.metric}>
+            <Typography className={styles.metricLabel}>
+                <span className={styles.swatch} style={{ background: color }} aria-hidden="true" />
+                {measure.label.toUpperCase()}
+            </Typography>
+            <Typography className={styles.metricValue}>
+                {value === null ? <Unavailable /> : <>{Number(value.toFixed(measure.decimals))}<small>{measure.unit}</small></>}
+            </Typography>
+        </Box>
+    );
+};
+
+const LiveAqiSwatch: React.FC<LiveReadingProps & { mode: 'light' | 'dark'; fallback: string }> = (props) => {
+    const { value } = useLiveReading(props, 'us_aqi');
+    return <span className={styles.swatch} style={{ background: value === null ? props.fallback : aqiColor(value, props.mode) }} aria-hidden="true" />;
+};
+
 interface MetricChartProps {
     measure: Measure;
     data: HourlyPoint[];
@@ -567,6 +615,7 @@ interface MetricChartProps {
     nowMs: number;
     nowPoint: HourlyPoint | null;
     currentPoint: HourlyPoint | null;
+    liveCursor: LiveCursor;
     yDomain: ValueDomain;
     onScroll: (event: React.UIEvent<HTMLDivElement>) => void;
     onPress: (shouldSettle?: boolean) => void;
@@ -574,7 +623,7 @@ interface MetricChartProps {
 }
 
 const WeatherMetricChart: React.FC<MetricChartProps> = ({
-    measure, data, chartHeight, chartWidth, inset, domain, nowMs, nowPoint, currentPoint,
+    measure, data, chartHeight, chartWidth, inset, domain, nowMs, nowPoint, currentPoint, liveCursor,
     yDomain, onScroll, onPress, dragHandlers,
 }) => {
     const theme = useTheme();
@@ -585,13 +634,14 @@ const WeatherMetricChart: React.FC<MetricChartProps> = ({
     const gradientId = `aqi-severity-${useId()}`;
     const mode = theme.palette.mode;
     const nowColor = liveAqi && nowValue !== null ? aqiColor(nowValue, mode) : measure.color;
-    const currentColor = liveAqi && currentValue !== null ? aqiColor(currentValue, mode) : measure.color;
     const hasReadings = data.some(point => readingOf(point, measure.field) !== null);
 
     return (
         <div className={styles.metricChart}>
             <Typography component="h3" className={styles.metricChartTitle}>
-                <span className={styles.swatch} style={{ background: currentColor }} aria-hidden="true" />
+                {liveAqi
+                    ? <LiveAqiSwatch cursor={liveCursor} data={data} value={currentValue} mode={mode} fallback={measure.color} />
+                    : <span className={styles.swatch} style={{ background: measure.color }} aria-hidden="true" />}
                 {measure.label}{measure.unit && <small> ({measure.unit.trim()})</small>}
                 {!hasReadings && <small className={styles.noReadings}> · No hourly readings</small>}
             </Typography>
