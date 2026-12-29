@@ -68,6 +68,7 @@
 }
 
 .temperatureValue {
+  font-variant-numeric: tabular-nums;
   font-size: 4rem !important;
   font-weight: 500 !important;
   line-height: 1 !important;
@@ -135,6 +136,7 @@
 }
 
 .metricValue {
+  font-variant-numeric: tabular-nums;
   margin-top: 4px !important;
   font-size: 1.15rem !important;
   font-weight: 600 !important;
