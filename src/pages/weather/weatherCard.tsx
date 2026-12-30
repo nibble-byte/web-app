@@ -43,7 +43,7 @@ interface WeatherCardProps {
 
 const HOUR_WIDTH = 44;
 const HOUR_MS = 3_600_000;
-const DAY_MS = 24 * HOUR_MS;
+const MINUTE_MS = 60_000;
 const SNAP_WINDOW_MS = 10 * 60_000;
 const MARKER_EDGE_INSET = 2;
 const CHART_MARGIN_Y = 5;
@@ -476,7 +476,9 @@ const WeatherCard: React.FC<WeatherCardProps> = ({
             </Box>
             {dayPicker && <Box className={styles.dayPicker}>{dayPicker}</Box>}
             <Box className={styles.stickyDate}>
-                <LiveDate cursor={liveCursor} selectedDate={selectedDate} hasHourly={hasHourly} />
+                <LiveDateTime cursor={liveCursor} selectedDate={selectedDate} mobile={mobile}
+                    hasHourly={hasHourly} settledTs={currentPoint && moment.utc(currentPoint.ts).format('YYYY-MM-DD') === selectedDate
+                        ? currentPoint.ts : openingTarget ?? null} />
                 {hasHourly && (
                     <JumpToNowButton cursor={liveCursor} nowMs={nowMs} settledTs={currentPoint?.ts ?? null}
                         nowAvailable={isNowAvailable} onJump={jumpToNow} />
@@ -590,20 +592,23 @@ const JumpToNowButton: React.FC<{
     );
 };
 
-// Subscribe to the calendar day, not the raw timestamp. This heading only
-// rerenders when the cursor crosses midnight, with no chart or calendar render.
-const LiveDate: React.FC<{ cursor: LiveCursor; selectedDate: string; hasHourly: boolean }> = ({
-    cursor, selectedDate, hasHourly,
-}) => {
-    const day = useSyncExternalStore(cursor.subscribe, () => {
-        const ts = cursor.getSnapshot();
-        return !hasHourly || ts === null ? null : Math.floor(ts / DAY_MS);
+// Subscribe to the displayed minute rather than each pixel of scrolling.
+// Keep both date and time on the same location wall-clock axis as the graphs.
+const LiveDateTime: React.FC<{
+    cursor: LiveCursor; selectedDate: string; hasHourly: boolean;
+    settledTs: number | null; mobile: boolean;
+}> = ({ cursor, selectedDate, hasHourly, settledTs, mobile }) => {
+    const minute = useSyncExternalStore(cursor.subscribe, () => {
+        const ts = cursor.getSnapshot() ?? settledTs;
+        return !hasHourly || ts === null ? null : Math.floor(ts / MINUTE_MS);
     });
-    // The graph uses location wall-clock timestamps represented on a UTC axis.
-    const date = day === null ? moment.utc(selectedDate) : moment.utc(day * DAY_MS);
+    const date = minute === null ? moment.utc(selectedDate) : moment.utc(minute * MINUTE_MS);
     return (
         <Typography component="h2" className={styles.date}>
-            <time dateTime={date.format('YYYY-MM-DD')}>{date.format('dddd, LL')}</time>
+            <time dateTime={date.format('YYYY-MM-DD')}>{date.format(mobile ? 'ddd, MMM D' : 'dddd, LL')}</time>
+            {minute !== null && (
+                <>{' '}<time className={styles.selectedTime} dateTime={date.format('HH:mm')}>{date.format('h:mm A')}</time></>
+            )}
         </Typography>
     );
 };

@@ -140,6 +140,7 @@ describe('WeatherCard', () => {
     expect(screen.getByText('TODAY’S CONDITIONS')).toBeInTheDocument()
     expect(screen.getByText('NOW')).toBeInTheDocument()
     expect(metric('TEMPERATURE')).toHaveTextContent('55°F')
+    expect(screen.getByRole('heading', { name: 'Tuesday, December 22, 2026 12:30 AM' })).toBeVisible()
   })
 
   describe('today', () => {
@@ -365,6 +366,7 @@ describe('WeatherCard', () => {
     it('is hidden when there is no hourly data', () => {
       renderCard(forecast(), noHourly)
       expect(screen.queryByText('Hourly Weather')).not.toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' }).querySelectorAll('time')).toHaveLength(1)
       expect(screen.queryByRole('button', { name: 'Jump to Now' })).not.toBeInTheDocument()
     })
 
@@ -500,12 +502,12 @@ describe('WeatherCard', () => {
         vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
         const onSelectDate = vi.fn()
         const region = renderScrollable(onSelectDate)
-        const heading = screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' })
+        const heading = screen.getByRole('heading', { name: 'Tuesday, March 10, 2026 1:00 AM' })
         const jumpButton = () => screen.queryByRole('button', { name: 'Jump to Now' })
         expect(jumpButton()).not.toBeInTheDocument()
         region.scrollLeft = 0
         fireEvent.scroll(region)
-        expect(heading).toHaveTextContent('Monday, March 9, 2026')
+        expect(heading).toHaveTextContent('Monday, March 9, 2026 12:00 AM')
         const button = screen.getByRole('button', { name: 'Jump to Now' })
         expect(button).toHaveTextContent('Jump to Now')
         expect(button).toBeVisible()
@@ -523,7 +525,7 @@ describe('WeatherCard', () => {
         expect(jumpButton()).not.toBeInTheDocument()
         expect(button).not.toBeVisible()
         expect(allTimelines().every(chart => chart.scrollLeft === 25 * 44)).toBe(true)
-        expect(heading).toHaveTextContent('Tuesday, March 10, 2026')
+        expect(heading).toHaveTextContent('Tuesday, March 10, 2026 1:00 AM')
         expect(screen.getByText('NOW')).toBeInTheDocument()
         act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
         expect(onSelectDate).not.toHaveBeenCalled()
@@ -534,8 +536,8 @@ describe('WeatherCard', () => {
         vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
         const onSelectDate = vi.fn()
         const region = renderScrollable(onSelectDate)
-        const heading = screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' })
-        const date = heading.querySelector('time')!
+        const heading = screen.getByRole('heading', { name: /^Tuesday, March 10, 2026/ })
+        const [date, time] = heading.querySelectorAll('time')
         const midnight = 24 * 44
         const scrollTo = (left: number, chart = region) => {
           chart.scrollLeft = left
@@ -544,16 +546,20 @@ describe('WeatherCard', () => {
 
         scrollTo(midnight - 1)
         expect(date).toHaveAttribute('datetime', '2026-03-09')
+        expect(time).toHaveAttribute('datetime', '23:58')
+        expect(time).toHaveTextContent('11:58 PM')
         expect(heading).toHaveTextContent('Monday, March 9, 2026')
         expect(onSelectDate).not.toHaveBeenCalled()
 
         scrollTo(midnight, screen.getByRole('region', { name: /^Hourly wind, /i }))
         expect(date).toHaveAttribute('datetime', '2026-03-10')
+        expect(time).toHaveAttribute('datetime', '00:00')
+        expect(time).toHaveTextContent('12:00 AM')
         expect(heading).toHaveTextContent('Tuesday, March 10, 2026')
         expect(onSelectDate).not.toHaveBeenCalled()
 
         scrollTo(midnight - 20)
-        expect(screen.getByRole('heading', { name: 'Monday, March 9, 2026' })).toBe(heading)
+        expect(screen.getByRole('heading', { name: /^Monday, March 9, 2026/ })).toBe(heading)
         act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS - 1))
         expect(onSelectDate).not.toHaveBeenCalled()
         act(() => vi.advanceTimersByTime(1))
@@ -566,6 +572,34 @@ describe('WeatherCard', () => {
         act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
         expect(region.scrollLeft).toBe(midnight)
         expect(date).toHaveAttribute('datetime', '2026-03-10')
+        expect(time).toHaveTextContent('12:00 AM')
+      })
+
+      it('uses a short date on phones and updates the clock during horizontal scrolling', () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(new Date(2026, 2, 10, 1, 0))
+        vi.stubGlobal('matchMedia', (query: string) => ({
+          matches: query === '(max-width:680px)',
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }))
+        try {
+          const onSelectDate = vi.fn()
+          const region = renderScrollable(onSelectDate)
+          const heading = screen.getByRole('heading', { name: 'Tue, Mar 10 1:00 AM' })
+          const [date, time] = heading.querySelectorAll('time')
+          expect(date).toHaveAttribute('datetime', '2026-03-10')
+          region.scrollLeft = 25 * 44 + 22
+          fireEvent.scroll(region)
+          expect(time).toHaveTextContent('1:30 AM')
+          expect(screen.getByRole('heading', { name: 'Tue, Mar 10 1:30 AM' })).toBe(heading)
+          expect(screen.getByRole('button', { name: 'Jump to Now' })).toBeVisible()
+          expect(onSelectDate).not.toHaveBeenCalled()
+        } finally {
+          vi.unstubAllGlobals()
+        }
       })
 
       it('shows the directly picked day when all graphs are collapsed', () => {
@@ -584,16 +618,16 @@ describe('WeatherCard', () => {
           region.scrollLeft = 10 * 44
           fireEvent.scroll(region)
           act(() => vi.advanceTimersByTime(SCROLL_SETTLE_MS))
-          expect(screen.getByRole('heading', { name: 'Monday, March 9, 2026' })).toBeInTheDocument()
+          expect(screen.getByRole('heading', { name: /^Monday, March 9, 2026/ })).toBeInTheDocument()
           const toggles = ['Temperature & moisture', 'Precipitation', 'Wind', 'Sky & daylight', 'Atmosphere & air quality']
             .map(name => screen.getByRole('button', { name }))
           toggles.forEach(toggle => fireEvent.click(toggle))
           expect(allTimelines()).toHaveLength(0)
           fireEvent.click(screen.getByRole('button', { name: 'Pick March 10' }))
-          expect(screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' })).toBeInTheDocument()
+          expect(screen.getByRole('heading', { name: /^Tuesday, March 10, 2026/ })).toBeInTheDocument()
           fireEvent.click(toggles[2])
           expect(allTimelines().every(chart => chart.scrollLeft === 25 * 44)).toBe(true)
-          expect(screen.getByRole('heading', { name: 'Tuesday, March 10, 2026' })).toBeInTheDocument()
+          expect(screen.getByRole('heading', { name: /^Tuesday, March 10, 2026/ })).toBeInTheDocument()
         } finally {
           width.mockRestore()
         }
@@ -725,7 +759,7 @@ describe('WeatherCard', () => {
         const { region, point } = startDragTest(onSelectDate, 'touch', 'wind')
         region.scrollLeft = 24 * 44 - 90
         fireEvent.scroll(region)
-        const heading = screen.getByRole('heading', { name: 'Monday, March 9, 2026' })
+        const heading = screen.getByRole('heading', { name: /^Monday, March 9, 2026/ })
         point('pointerdown', 220, 0)
         point('pointermove', 180, 20)
         point('pointermove', 160, 40)
