@@ -29,7 +29,7 @@ export const FeatureFlagProvider: React.FC<FeatureFlagObjectProviderProps> = ({ 
   };
 
   // Start fetching flags
-  fetchFlags();
+  fetchFlags().catch(() => {});
 
   const contextValue = {
     featureFlagObject: {},

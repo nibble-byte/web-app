@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import Weather from './weather'
+import { readSavedForecast, WEATHER_CACHE_KEY } from './weatherCache'
 import { renderWithProviders } from '../../test/renderWithProviders'
 import { jsonResponse, mockFetch } from '../../test/mocks/network'
 import {
@@ -31,6 +32,79 @@ const stubGeolocation = (
 }
 
 describe('Weather', () => {
+  it('saves a location and restores its calendar and hourly readings after an offline reopen', async () => {
+    const user = userEvent.setup()
+    const fetchMock = mockFetch([
+      { match: 'zippopotam.us', handler: () => jsonResponse(zippopotamResponse()) },
+      ...openMeteoRoutes(),
+    ])
+    const { unmount } = renderWeather()
+    await user.type(screen.getByLabelText('Zip Code'), '98101')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByText('Daily forecast')
+    await waitFor(() => expect(screen.queryByText('Loading more weather data…')).not.toBeInTheDocument())
+    const cached = readSavedForecast()
+    expect(cached?.location.zip).toBe('98101')
+    expect(cached?.forecast.dailyForecasts).toHaveLength(4)
+    unmount()
+
+    const calls = fetchMock.mock.calls.filter(([url]) => String(url).includes('open-meteo')).length
+    const connection = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    renderWeather()
+    expect(screen.getByText('Offline forecast · ZIP 98101')).toBeVisible()
+    expect(screen.getByText(/Last downloaded:/)).toHaveTextContent('May be outdated')
+    expect(screen.getByRole('button', { name: 'Search' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Refresh forecast' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: /March 12/ }))
+    expect(screen.getByText('Hourly Weather')).toBeInTheDocument()
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('open-meteo'))).toHaveLength(calls)
+    connection.mockReturnValue(true)
+    fireEvent(window, new Event('online'))
+    expect(screen.getByText('Saved forecast · ZIP 98101')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Refresh forecast' })).toBeEnabled()
+    expect(screen.getByText('Hourly Weather')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Clear saved forecast' }))
+    expect(localStorage.getItem(WEATHER_CACHE_KEY)).toBeNull()
+    expect(screen.queryByText('Hourly Weather')).not.toBeInTheDocument()
+  })
+
+  it('retains a saved forecast and timestamp when refreshing fails, then recovers', async () => {
+    const user = userEvent.setup()
+    let healthy = true
+    mockFetch([
+      { match: 'zippopotam.us', handler: () => jsonResponse(zippopotamResponse()) },
+      { match: 'open-meteo.com', handler: () => healthy
+        ? jsonResponse(buildOpenMeteoResponse(2, 0))
+        : new Response('', { status: 503 }) },
+    ])
+    const { unmount } = renderWeather()
+    await user.type(screen.getByLabelText('Zip Code'), '98101')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    await screen.findByText('Daily forecast')
+    await waitFor(() => expect(screen.queryByText('Loading more weather data…')).not.toBeInTheDocument())
+    const original = localStorage.getItem(WEATHER_CACHE_KEY)
+    unmount()
+    healthy = false
+    renderWeather()
+    expect(screen.getByText('Saved forecast · ZIP 98101')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Refresh forecast' }))
+    expect(await screen.findByRole('alert')).toBeVisible()
+    expect(screen.getByText('Saved forecast · ZIP 98101')).toBeVisible()
+    expect(localStorage.getItem(WEATHER_CACHE_KEY)).toBe(original)
+    healthy = true
+    await user.click(screen.getByRole('button', { name: 'Refresh forecast' }))
+    expect(await screen.findByText('Forecast · ZIP 98101')).toBeVisible()
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
+
+  it('shows an offline instruction when there is no saved forecast', () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    renderWeather()
+    expect(screen.getByText(/Connect to the internet and download a forecast first/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Use my location' })).toBeDisabled()
+  })
+
   it('shows the empty state before any search', () => {
     renderWeather()
     expect(screen.getByText('Your forecast is waiting.')).toBeInTheDocument()
@@ -129,6 +203,7 @@ describe('Weather', () => {
 
     expect(await screen.findByText('Daily forecast')).toBeInTheDocument()
     expect(screen.getByText('Loading more weather data…')).toBeInTheDocument()
+    expect(readSavedForecast()?.forecast.dailyForecasts).toHaveLength(2)
     expect(screen.queryByText('Finding your forecast...')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /March 10, no forecast/ })).toBeDisabled()
     await user.click(screen.getByRole('button', { name: /March 12/ }))
