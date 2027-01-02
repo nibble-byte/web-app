@@ -798,6 +798,50 @@ describe('Weather', () => {
     ).toContain('latitude=10')
   })
 
+  it('requests fresh browser coordinates after a ZIP search and on every location click', async () => {
+    const user = userEvent.setup()
+    let latitude = 10
+    let longitude = 20
+    const getCurrentPosition = vi.fn((success: PositionCallback) =>
+      success({ coords: { latitude, longitude } } as GeolocationPosition)
+    )
+    stubGeolocation(getCurrentPosition)
+    const fetchMock = mockFetch([
+      { match: 'zippopotam.us', handler: () => jsonResponse(zippopotamResponse()) },
+      ...openMeteoRoutes(),
+    ])
+    renderWeather()
+
+    await user.type(screen.getByLabelText('Zip Code'), '98101')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+    expect(await screen.findByText('Daily forecast')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('Loading more weather data…')).not.toBeInTheDocument())
+    expect(getCurrentPosition).not.toHaveBeenCalled()
+
+    const weatherRequests = () => fetchMock.mock.calls
+      .map(([url]) => String(url))
+      .filter(url => url.includes('open-meteo.com'))
+
+    expect(weatherRequests()).toHaveLength(3)
+    expect(weatherRequests().every(url => url.includes('latitude=47.6') && url.includes('longitude=-122.3'))).toBe(true)
+
+    await user.click(screen.getByRole('button', { name: 'Use my location' }))
+    expect(await screen.findByText('Daily forecast')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('Loading more weather data…')).not.toBeInTheDocument())
+    expect(getCurrentPosition).toHaveBeenCalledTimes(1)
+    expect(weatherRequests()).toHaveLength(6)
+    expect(weatherRequests().slice(3).every(url => url.includes('latitude=10') && url.includes('longitude=20'))).toBe(true)
+
+    latitude = 30
+    longitude = 40
+    await user.click(screen.getByRole('button', { name: 'Use my location' }))
+    expect(await screen.findByText('Daily forecast')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText('Loading more weather data…')).not.toBeInTheDocument())
+    expect(getCurrentPosition).toHaveBeenCalledTimes(2)
+    expect(weatherRequests()).toHaveLength(9)
+    expect(weatherRequests().slice(6).every(url => url.includes('latitude=30') && url.includes('longitude=40'))).toBe(true)
+  })
+
   it('reports a denied location request', async () => {
     const user = userEvent.setup()
     stubGeolocation((_, error) =>

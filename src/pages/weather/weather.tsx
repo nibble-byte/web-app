@@ -192,7 +192,9 @@ const Weather: React.FC = () => {
     }
   };
 
-  const fetchWeatherData = () => runRequest(async () => userLocation ?? handleLocation());
+  // The stored coordinates belong to the displayed forecast, which may be for a ZIP code.
+  // Request a new browser position every time the user selects Use my location.
+  const fetchWeatherData = () => runRequest(handleLocation);
 
   // Handle zip code submit
   const handleZipSubmit = (e: React.FormEvent) => {
