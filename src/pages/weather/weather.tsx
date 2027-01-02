@@ -1,5 +1,5 @@
 // Weather.tsx
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Typography, Button, useTheme, TextField } from '@mui/material';
 import WeatherCard from './weatherCard';
 import getOpenMeteoWeather, { getOpenMeteoHistory } from './getOpenMeteoWeather';
@@ -8,6 +8,7 @@ import { locationToday } from './weatherTime';
 import Calendar from './calendar';
 import styles from './weather.module.css';
 import { IncompleteForecastError, ParsedForecast, mergeForecasts, parseForecast } from './parseForecast';
+import { clearSavedForecast, forecastLocationLabel, readSavedForecast, saveForecast, type ForecastLocation, type SavedForecast } from './weatherCache';
 
 interface Coordinates {
   latitude: number;
@@ -75,45 +76,98 @@ const getCoordinatesFromZip = async (zip: string): Promise<Coordinates> => {
 
 const Weather: React.FC = () => {
   const theme = useTheme();
-  const [initialForecast, setInitialForecast] = useState<ParsedForecast | null>(null);
+  const [saved, setSaved] = useState(readSavedForecast);
+  const savedRef = useRef(saved);
+  const [showingSaved, setShowingSaved] = useState(saved !== null);
+  const [displayed, setDisplayed] = useState<SavedForecast | null>(saved);
+  const [storageUnavailable, setStorageUnavailable] = useState(false);
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
+  const [shellReady, setShellReady] = useState(() => !!navigator.serviceWorker?.controller);
+  useEffect(() => {
+    const updateOnline = () => {
+      const connected = navigator.onLine !== false;
+      setOnline(connected);
+      if (!connected) setShowingSaved(true);
+    };
+    const updateShell = () => setShellReady(!!navigator.serviceWorker?.controller);
+    window.addEventListener('online', updateOnline);
+    window.addEventListener('offline', updateOnline);
+    navigator.serviceWorker?.addEventListener('controllerchange', updateShell);
+    return () => {
+      window.removeEventListener('online', updateOnline);
+      window.removeEventListener('offline', updateOnline);
+      navigator.serviceWorker?.removeEventListener('controllerchange', updateShell);
+    };
+  }, []);
+  const [initialForecast, setInitialForecast] = useState<ParsedForecast | null>(saved?.forecast ?? null);
   const [earlierForecast, setEarlierForecast] = useState<ParsedForecast | null>(null);
   const weatherData = useMemo(() =>
     initialForecast && earlierForecast ? mergeForecasts(initialForecast, earlierForecast) : initialForecast,
   [initialForecast, earlierForecast]);
   const [loading, setLoading] = useState(false);
-  const [userLocation, setUserLocation] = useState<Coordinates | null>(null);
+  const [userLocation, setUserLocation] = useState<Coordinates | null>(saved?.location ?? null);
   const [error, setError] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
-  const [zipCode, setZipCode] = useState<string>('');
-  const [partialNotice, setPartialNotice] = useState(false);
+  const [zipCode, setZipCode] = useState<string>(saved?.location.zip ?? '');
+  const [partialNotice, setPartialNotice] = useState(saved?.partial ?? false);
   const loadingEarlier = useRef(false);
   const [canLoadEarlier, setCanLoadEarlier] = useState(true);
 
   // Only the most recent request may update the page, so slower earlier requests cannot overwrite it.
   const latestRequest = useRef(0);
 
-  const startRequest = () => {
+  const startRequest = (keepSaved: boolean) => {
     latestRequest.current += 1;
     setLoading(true);
     setError(null);
-    setPartialNotice(false);
-    setInitialForecast(null);
-    setEarlierForecast(null);
+    if (keepSaved) setShowingSaved(true);
+    else {
+      setPartialNotice(false);
+      setInitialForecast(null);
+      setEarlierForecast(null);
+      setSelectedDate(null);
+      setDisplayed(null);
+      setShowingSaved(false);
+    }
     setCanLoadEarlier(true);
     loadingEarlier.current = false;
-    setSelectedDate(null);
     return latestRequest.current;
   };
 
-  const loadForecast = async (location: Coordinates, requestId: number) => {
+  const loadForecast = async (location: ForecastLocation, requestId: number) => {
     let available: ParsedForecast | undefined;
+    let receivedAt = Date.now();
+    let previousData = '';
     const apply = (weather: Awaited<ReturnType<typeof getOpenMeteoWeather>>) => {
       if (requestId !== latestRequest.current) return;
       try {
         const forecast = parseForecast(weather);
         available = available ? mergeForecasts(forecast, available) : forecast;
         setInitialForecast(available);
-        setPartialNotice(weather.issues.length > 0 || forecast.omittedRecords > 0);
+        setShowingSaved(false);
+        const partial = weather.issues.length > 0 || forecast.omittedRecords > 0;
+        setPartialNotice(partial);
+        const data = JSON.stringify(available);
+        if (data !== previousData) receivedAt = Date.now();
+        previousData = data;
+        const entry = { location, forecast: available, savedAt: receivedAt, partial };
+        setDisplayed(entry);
+
+        // While a refresh is still receiving sources, an archive-only response
+        // must not replace a saved forecast that still contains upcoming days.
+        const previous = savedRef.current;
+        const today = locationToday(available.timeZone);
+        const samePoint = previous?.location.latitude === location.latitude &&
+          previous?.location.longitude === location.longitude;
+        const hasUpcoming = (value: ParsedForecast) => value.dailyForecasts.some(day => day.time >= today);
+        if (samePoint && previous && hasUpcoming(previous.forecast) && !hasUpcoming(available)) return;
+        if (saveForecast(entry)) {
+          savedRef.current = entry;
+          setSaved(entry);
+          setStorageUnavailable(false);
+        } else {
+          setStorageUnavailable(true);
+        }
       } catch (err) {
         if (!(err instanceof IncompleteForecastError)) throw err;
         if (available) setPartialNotice(true);
@@ -123,13 +177,14 @@ const Weather: React.FC = () => {
     if (requestId === latestRequest.current && !available) throw new IncompleteForecastError();
   };
 
-  const runRequest = async (resolveLocation: () => Promise<Coordinates>) => {
-    const requestId = startRequest();
+  const runRequest = async (resolveLocation: () => Promise<Coordinates>, zip: string | null, keepSaved = false) => {
+    if (!online) return;
+    const requestId = startRequest(keepSaved);
     try {
       const location = await resolveLocation();
       if (requestId !== latestRequest.current) return;
       setUserLocation(location);
-      await loadForecast(location, requestId);
+      await loadForecast({ ...location, zip }, requestId);
     } catch (err: any) {
       if (requestId === latestRequest.current) setError(err.message);
     } finally {
@@ -140,7 +195,7 @@ const Weather: React.FC = () => {
   // Loads another page of earlier days for the day strip and keeps the selected day selected.
   const loadEarlierDays = async () => {
     const first = weatherData?.dailyForecasts[0]?.time;
-    if (!weatherData || !first || !userLocation || loadingEarlier.current || !canLoadEarlier) return;
+    if (!online || showingSaved || !weatherData || !first || !userLocation || loadingEarlier.current || !canLoadEarlier) return;
     const limit = moment.utc(locationToday(weatherData.timeZone)).subtract(MAX_HISTORY_DAYS, 'days').format('YYYY-MM-DD');
     if (first <= limit) {
       setCanLoadEarlier(false);
@@ -171,7 +226,7 @@ const Weather: React.FC = () => {
   const loadMonth = async (month: string) => {
     const first = weatherData?.dailyForecasts[0]?.time.slice(0, 10);
     const monthStart = `${month}-01`;
-    if (!first || !userLocation || loadingEarlier.current || first <= monthStart) return;
+    if (!online || showingSaved || !first || !userLocation || loadingEarlier.current || first <= monthStart) return;
     const monthEnd = moment.utc(monthStart).endOf('month').format('YYYY-MM-DD');
     const dayBeforeFirst = moment.utc(first).subtract(1, 'days').format('YYYY-MM-DD');
     const requestId = latestRequest.current;
@@ -194,12 +249,46 @@ const Weather: React.FC = () => {
 
   // The stored coordinates belong to the displayed forecast, which may be for a ZIP code.
   // Request a new browser position every time the user selects Use my location.
-  const fetchWeatherData = () => runRequest(handleLocation);
+  const fetchWeatherData = () => runRequest(handleLocation, null);
 
   // Handle zip code submit
   const handleZipSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    return runRequest(() => getCoordinatesFromZip(zipCode));
+    return runRequest(() => getCoordinatesFromZip(zipCode), zipCode);
+  };
+
+  const restoreSaved = () => {
+    if (!saved) return;
+    latestRequest.current += 1;
+    setLoading(false);
+    setError(null);
+    setInitialForecast(saved.forecast);
+    setEarlierForecast(null);
+    setPartialNotice(saved.partial);
+    setDisplayed(saved);
+    setShowingSaved(true);
+    setUserLocation(saved.location);
+    setZipCode(saved.location.zip ?? '');
+    setSelectedDate(null);
+  };
+
+  const forgetSaved = () => {
+    if (!clearSavedForecast()) {
+      setStorageUnavailable(true);
+      return;
+    }
+    savedRef.current = null;
+    setSaved(null);
+    setStorageUnavailable(false);
+    if (showingSaved) {
+      setInitialForecast(null);
+      setEarlierForecast(null);
+      setDisplayed(null);
+      setSelectedDate(null);
+      setShowingSaved(false);
+      setUserLocation(null);
+      setPartialNotice(false);
+    }
   };
 
   const dailyForecasts = weatherData?.dailyForecasts ?? [];
@@ -232,7 +321,7 @@ const Weather: React.FC = () => {
           type="submit"
           variant="contained"
           className={styles.searchButton}
-          disabled={waitingForForecast || zipCode.length === 0}
+          disabled={!online || waitingForForecast || zipCode.length === 0}
         >
           Search
         </Button>
@@ -240,13 +329,47 @@ const Weather: React.FC = () => {
           variant="contained"
           onClick={fetchWeatherData}
           className={styles.locationButton}
-          disabled={waitingForForecast}
+          disabled={!online || waitingForForecast}
         >
           Use my location
         </Button>
           </form>
         </Box>
       </Box>
+      {displayed && (
+        <Box className={styles.offlinePanel}>
+          <Box>
+            <Typography className={styles.offlineTitle}>
+              {!online ? 'Offline forecast' : showingSaved ? 'Saved forecast' : 'Forecast'} · {forecastLocationLabel(displayed.location)}
+            </Typography>
+            <Typography className={styles.offlineMeta}>
+              {showingSaved || !online ? 'Last downloaded' : 'Downloaded'}: <time dateTime={new Date(displayed.savedAt).toISOString()}>{new Date(displayed.savedAt).toLocaleString()}</time>
+              {(showingSaved || !online) && ' · May be outdated'}
+            </Typography>
+            {saved && saved === displayed && !storageUnavailable && (
+              <Typography className={styles.offlineMeta}>
+                {shellReady ? 'Offline ready on this device' : 'Forecast saved on this device'}
+              </Typography>
+            )}
+          </Box>
+          <Box className={styles.offlineActions}>
+            <Button size="small" disabled={!online || loading}
+              onClick={() => runRequest(async () => displayed.location, displayed.location.zip, true)}>Refresh forecast</Button>
+            {saved && <Button size="small" disabled={loading} onClick={forgetSaved}>Clear saved forecast</Button>}
+          </Box>
+        </Box>
+      )}
+      {!online && !displayed && (
+        <Typography className={styles.status}>You are offline. {saved ? 'Open your saved forecast below.' : 'Connect to the internet and download a forecast first.'}</Typography>
+      )}
+      {!displayed && saved && !loading && (
+        <Box className={styles.offlinePanel}>
+          <Typography>Saved forecast · {forecastLocationLabel(saved.location)}</Typography>
+          <Button size="small" onClick={restoreSaved}>View saved forecast</Button>
+          <Button size="small" onClick={forgetSaved}>Clear saved forecast</Button>
+        </Box>
+      )}
+      {storageUnavailable && <Typography className={styles.status}>Could not update offline storage. Weather is still available in this session.</Typography>}
       {loading && (
         <Typography className={styles.status} aria-live="polite">
           {waitingForForecast ? 'Finding your forecast...' : 'Loading more weather data…'}
@@ -286,7 +409,7 @@ const Weather: React.FC = () => {
                 dayPicker={
                   <Calendar
                     layout="strip"
-                    onReachStart={canLoadEarlier ? loadEarlierDays : undefined}
+                    onReachStart={online && !showingSaved && canLoadEarlier ? loadEarlierDays : undefined}
                     dailyForecasts={dailyForecasts}
                     timeZone={weatherData?.timeZone}
                     selectedForecastIndex={selectedForecastIndex}
@@ -305,7 +428,7 @@ const Weather: React.FC = () => {
                 <Typography className={styles.sectionHint}>Select a day for the hourly outlook</Typography>
               </Box>
               <Calendar
-                onLoadMonth={loadMonth}
+                onLoadMonth={online && !showingSaved ? loadMonth : undefined}
                 dailyForecasts={dailyForecasts}
                 timeZone={weatherData?.timeZone}
                 selectedForecastIndex={selectedForecastIndex}

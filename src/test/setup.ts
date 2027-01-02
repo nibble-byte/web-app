@@ -11,6 +11,7 @@ class ResizeObserverStub {
 }
 
 beforeEach(() => {
+  localStorage.clear()
   vi.stubGlobal('ResizeObserver', ResizeObserverStub)
   mockFetch()
 })
